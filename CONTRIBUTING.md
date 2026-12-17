@@ -27,7 +27,7 @@ The tests need `zstd`. They use no API key and no network: a mock server on 127.
 
 - One logical change per pull request, with a test that fails without it.
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `chore:`.
-- Update `README.md` and `CHANGELOG.md` when the behaviour changes.
+- Update `docs/REFERENCE.md` and `CHANGELOG.md` when the behaviour changes.
 
 ## Design rules
 
