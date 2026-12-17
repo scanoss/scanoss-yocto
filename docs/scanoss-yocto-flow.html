@@ -1,0 +1,80 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#fff}
+text{font-family:"DejaVu Sans",Arial,sans-serif}
+.t{font-size:15px;font-weight:bold;fill:#1f2328}
+.s{font-size:13px;fill:#4b5157}
+.tt{font-size:15px;font-weight:bold;fill:#085041}
+.ts{font-size:13px;fill:#0f6e56}
+.ct{font-size:15px;font-weight:bold;fill:#712b13}
+.cs{font-size:13px;fill:#993c1d}
+.h{font-size:18px;font-weight:bold;fill:#1f2328}
+.m{font-family:"DejaVu Sans Mono",monospace;font-size:12px}
+</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="880" viewBox="0 0 1000 880">
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="#6b7177" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="1000" height="880" fill="#fff"/>
+<text class="h" x="40" y="44">scanoss-yocto: what happens to each recipe</text>
+
+<rect x="330" y="70" width="340" height="56" rx="8" fill="#f1efe8" stroke="#888780"/>
+<text class="t" x="500" y="93" text-anchor="middle">Yocto recipe</text>
+<text class="s" x="500" y="113" text-anchor="middle">name, version, download URL, archive hash</text>
+<line x1="500" y1="126" x2="500" y2="156" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+
+<rect x="330" y="160" width="340" height="56" rx="8" fill="#eeedfe" stroke="#534ab7"/>
+<text class="t" x="500" y="183" text-anchor="middle" style="fill:#3c3489">1. Resolve</text>
+<text class="s" x="500" y="203" text-anchor="middle" style="fill:#534ab7">SCANOSS matches the URL and the hash</text>
+
+<path d="M500 216 V236 H175 V262" fill="none" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+<line x1="500" y1="216" x2="500" y2="262" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M500 216 V236 H825 V262" fill="none" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+
+<rect x="40" y="266" width="270" height="92" rx="8" fill="#e1f5ee" stroke="#0f6e56"/>
+<text class="tt" x="175" y="290" text-anchor="middle">Download URL confirms it</text>
+<text class="ts" x="175" y="312" text-anchor="middle">PURL: SCANOSS's</text>
+<text class="ts m" x="175" y="334" text-anchor="middle">pkg:github/curl/curl@8.7.1</text>
+
+<rect x="365" y="266" width="270" height="92" rx="8" fill="#faece7" stroke="#993c1d"/>
+<text class="ct" x="500" y="290" text-anchor="middle">Hash match only</text>
+<text class="cs" x="500" y="312" text-anchor="middle">may be a fork or a mirror</text>
+<text class="cs" x="500" y="334" text-anchor="middle">PURL built from the recipe</text>
+
+<rect x="690" y="266" width="270" height="92" rx="8" fill="#f1efe8" stroke="#888780"/>
+<text class="t" x="825" y="290" text-anchor="middle">No match</text>
+<text class="s" x="825" y="312" text-anchor="middle">not identified, unless</text>
+<text class="s" x="825" y="334" text-anchor="middle">the source scan identifies it</text>
+
+
+
+<rect x="40" y="540" width="920" height="250" rx="14" fill="#fafafa" stroke="#b4b2a9"/>
+<text class="t" x="500" y="572" text-anchor="middle">3. Licenses, for every identified recipe</text>
+<path d="M175 358 V388" fill="none" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M500 358 V388" fill="none" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M825 358 V388" fill="none" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="40" y="392" width="920" height="112" rx="8" fill="#faece7" stroke="#993c1d"/>
+<text class="ct" x="500" y="416" text-anchor="middle">2. Source scan (with --sources): every recipe except the kernel</text>
+<text class="cs" x="64" y="442">No match: identified if a project named like the recipe matches most of its files (PURL built from the recipe).</text>
+<text class="cs" x="64" y="464">Match: kept, and flagged as doubtful only if a project with another name matches more files.</text>
+<text class="cs" x="64" y="486">All: confirms the recipe's own license when the scan finds the same one, and notes other components found.</text>
+<path d="M500 504 V536" fill="none" stroke="#6b7177" stroke-width="1.5" marker-end="url(#a)"/>
+
+<rect x="64" y="600" width="420" height="140" rx="8" fill="#e1f5ee" stroke="#0f6e56"/>
+<text class="tt" x="84" y="626">licenseConcluded</text>
+<text class="ts" x="84" y="652">1. SCANOSS license data for the exact version.</text>
+<text class="ts" x="84" y="674">2. If there is none: the recipe's own license,</text>
+<text class="ts" x="84" y="696">when the source scan finds the same license.</text>
+<text class="ts" x="84" y="718">Otherwise NOASSERTION.</text>
+
+<rect x="516" y="600" width="420" height="140" rx="8" fill="#f1efe8" stroke="#888780"/>
+<text class="t" x="536" y="626">Notes (SPDX annotations)</text>
+<text class="s" x="536" y="652">licenses of other versions or other candidates</text>
+<text class="s" x="536" y="674">licenses detected in the root license files</text>
+<text class="s" x="536" y="696">scan evidence and other components found</text>
+<text class="s" x="536" y="718">the project's license, for a recipe that builds one part</text>
+
+<text class="s" x="500" y="770" text-anchor="middle">Differences from the declared license are listed in the summary for review.</text>
+
+<text class="s" x="40" y="830">licenseDeclared always keeps the recipe's license. The kernel is identified by repository and commit,</text>
+<text class="s" x="40" y="850">and scanned only with --scan-kernel.</text>
+</svg>
+</body></html>

@@ -1,0 +1,16 @@
+# Changelog
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [3.0.0]
+
+First version in this repository.
+
+- One SPDX 2.2 SBOM of a Yocto image (Scarthgap and Honister), with the packages installed, their recipes and their dependencies.
+- Recipes identified by file hash, download URL, git repository or source scan. SCANOSS's PURL is used only when the download URL confirms the origin.
+- `licenseConcluded` from SCANOSS data for the exact version, or the declared license when the scan confirms it.
+- Optional source scan per recipe with `scanoss-py` or `scanoss-cli`, with results cached per recipe and per file.
+- The Linux kernel is not scanned unless `--scan-kernel` is given.
+- Summary with separate review lists.

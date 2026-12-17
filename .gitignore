@@ -1,0 +1,11 @@
+__pycache__/
+.venv*/
+.ruff_cache/
+
+# Build output and results: they describe the product they come from, never commit them
+*.spdx.json
+*.spdx.tar.zst
+*.tar.zst
+*.tar.gz
+*.wfp
+scanoss-scans/
