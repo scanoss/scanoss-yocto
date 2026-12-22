@@ -37,17 +37,11 @@ def recipe_sources(sources_dir, name, version):
 
 def sources_digest(source):
     """A fingerprint of a recipe's sources, to notice when they change: the archive's SHA256, or
-    every file's path and size of a directory."""
+    the path and MD5 of every file of a directory."""
     if os.path.isfile(source):
         return 'archive ' + file_hashes(source)[1]
-    digest = hashlib.sha256()
-    for root, dirs, files in os.walk(source):
-        dirs.sort()
-        for name in sorted(files):
-            path = os.path.join(root, name)
-            size = os.path.getsize(path) if os.path.isfile(path) else 0
-            digest.update(f'{os.path.relpath(path, source)}\t{size}\n'.encode())
-    return digest.hexdigest()
+    listing = ''.join(f'{path}\t{md5}\n' for path, md5 in hash_files(source).items())
+    return hashlib.sha256(listing.encode('utf-8', 'surrogateescape')).hexdigest()
 
 
 @contextlib.contextmanager
