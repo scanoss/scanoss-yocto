@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The code is split into modules, in the `scanoss_yocto` directory next to `scanoss-yocto.py`. Clone the repository instead of copying the script. Options and output are the same.
 
+### Fixed
+
+- With `--sources` pointing at extracted directories, a file edited without changing its size is now scanned again. Its old result was reused. Yocto's `recipe-<name>.tar.zst` archives were not affected.
+
 ## [3.0.0]
 
 First version in this repository.

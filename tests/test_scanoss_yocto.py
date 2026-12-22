@@ -1403,6 +1403,17 @@ os.remove(os.path.join(scan_dir, 'a_1.key.json'))
 _, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: a result without its key is not reused, but its files are', (reused, len(scan_calls()) - n_calls), (False, 2))
 
+# a file edited without changing its size is a change: its old result must not be reused
+sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+with open(os.path.join(src_a, 'm0.c')) as f:
+    m0_before = f.read()
+with open(os.path.join(src_a, 'm0.c'), 'w') as f:
+    f.write(m0_before.replace('pkg:github/o/a', 'pkg:github/o/z'))
+path, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+check('scan: a same-size edit is scanned again', (reused, sy.read_json(path)['m0.c'][0]['purl']), (False, ['pkg:github/o/z']))
+with open(os.path.join(src_a, 'm0.c'), 'w') as f:
+    f.write(m0_before)
+sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 # a scan that fails: no result, nothing kept, the next run tries again
 src_f = os.path.join(src_root, 'tt')
 with open(os.path.join(src_f, 'FAIL'), 'w') as f:
@@ -1971,7 +1982,6 @@ if shutil_which('zstd'):
 
 # the image archive through Yocto's symlink (<image>.rootfs.spdx.tar.zst -> the dated file)
 import shutil  # noqa: E402
-import tarfile  # noqa: E402
 if shutil.which('zstd'):
     with tempfile.TemporaryDirectory() as tmp_link:
         with tarfile.open(os.path.join(tmp_link, 'x.tar'), 'w') as t:
