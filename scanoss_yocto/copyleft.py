@@ -1,6 +1,9 @@
 """Which licenses add obligations the declared license does not cover."""
 
+from __future__ import annotations
+
 import re
+from typing import NamedTuple
 
 from .expressions import families, license_ids_of
 
@@ -12,7 +15,7 @@ COPYLEFT_STRONG = ('gpl-', 'agpl-', 'sspl-', 'osl-', 'eupl-')
 COPYLEFT_WEAK = ('lgpl-', 'mpl-', 'epl-', 'cddl-', 'cpl-', 'ms-rl')
 
 
-def copyleft(family):
+def copyleft(family: str) -> int:
     """2 for a strong copyleft family, 1 for a weak one, 0 for the others."""
     return 2 if family.startswith(COPYLEFT_STRONG) else 1 if family.startswith(COPYLEFT_WEAK) else 0
 
@@ -20,37 +23,44 @@ def copyleft(family):
 LICENSE_VERSION = re.compile(r'(?P<name>[A-Za-z]+(?:-[A-Za-z]+)*)-(?P<version>\d+(?:\.\d+)?)(?P<later>-or-later|\+)?(?:-only)?')
 
 
-def license_version(lic):
-    """A versioned license id as (name, version, or_later): 'GPL-2.0-or-later' -> ('gpl', (2, 0), True),
+class LicenseVersion(NamedTuple):
+    name: str
+    version: tuple[int, ...]
+    or_later: bool
+
+
+def license_version(lic: str) -> LicenseVersion | None:
+    """A versioned license id in parts: 'GPL-2.0-or-later' -> ('gpl', (2, 0), True),
     'Apache-2.0' -> ('apache', (2, 0), False). None for an id without a version (MIT).
     A deprecated id with its exception in the name is read as its license
     (GPL-3.0-with-autoconf-exception as GPL-3.0)."""
     m = LICENSE_VERSION.fullmatch(re.sub(r'-with-[\w.-]+-exception$', '', lic.strip(), flags=re.IGNORECASE))
     if not m:
         return None
-    return m['name'].lower(), tuple(int(x) for x in m['version'].split('.')), bool(m['later'])
+    return LicenseVersion(m['name'].lower(), tuple(int(x) for x in m['version'].split('.')), bool(m['later']))
 
 
-def covered(lic, declared_ids):
+def covered(lic: str, declared_ids: list[str]) -> bool:
     """True when a declared license already allows what a detected one asks: the same license in
     the same major version or a later one, or in an earlier one 'or later'. LGPL-3.0 covers GPL-3.0: it is
     written as additional permissions on GPL-3.0, so its releases ship the GPL-3.0 text too."""
     found = license_version(lic)
     if not found:
         return False
-    name, version, _ = found
+    major = found.version[0]
     for d in declared_ids:
-        dv = license_version(d)
-        if not dv:
+        declared = license_version(d)
+        if not declared:
             continue
-        if dv[0] == name and (dv[1][0] >= version[0] or dv[2]):  # a new major version only is a new license
-            return True
-        if (name, version[0], dv[0], dv[1][0]) == ('gpl', 3, 'lgpl', 3):
+        declared_major = declared.version[0]
+        if declared.name == found.name and (declared_major >= major or declared.or_later):
+            return True  # a new major version only is a new license
+        if (found.name, major, declared.name, declared_major) == ('gpl', 3, 'lgpl', 3):
             return True
     return False
 
 
-def uncovered_copyleft(declared, lic):
+def uncovered_copyleft(declared: str, lic: str) -> bool:
     """True when license id lic is a copyleft at least as strong as the strongest declared one and
     the declared license does not cover it (covered())."""
     floor = max([copyleft(f) for f in families(declared)] + [1])

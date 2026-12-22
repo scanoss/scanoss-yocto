@@ -1,6 +1,7 @@
 __pycache__/
 .venv*/
 .ruff_cache/
+.mypy_cache/
 
 # Build output and results: they describe the product they come from, never commit them
 *.spdx.json

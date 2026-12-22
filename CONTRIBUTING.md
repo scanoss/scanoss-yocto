@@ -21,6 +21,7 @@ The code uses only the Python standard library (3.9 or later). Please keep it th
 
 | Module | What it does |
 |---|---|
+| `model.py`, `errors.py` | the data the modules share (SPDX and SCANOSS JSON, `Image`, `Identification`, `Scan`, `Verdict`), and the error that stops a run |
 | `cli.py`, `run.py`, `summary.py` | the options, the steps of a run, what is printed at the end |
 | `yocto.py` | reads the build's SPDX archive |
 | `sources.py`, `api.py` | what is asked to SCANOSS, and how |
@@ -32,10 +33,12 @@ The code uses only the Python standard library (3.9 or later). Please keep it th
 
 ```bash
 python3 tests/test_scanoss_yocto.py
+pip install mypy==1.20.0 && mypy    # types, strict
 ```
 
-The tests need `zstd`. They use no API key and no network: a mock server on 127.0.0.1 and a fake scanner answer. CI runs them on every pull request.
+The tests need `zstd`. They use no API key and no network: a mock server on 127.0.0.1 and a fake scanner answer. CI runs both on every pull request.
 
+- Every function has type hints. A failure the user must know about raises `ScanossYoctoError` with a clear message; only `cli.py` ends the program.
 - One logical change per pull request, with a test that fails without it.
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `chore:`.
 - Update `docs/REFERENCE.md` and `CHANGELOG.md` when the behaviour changes.

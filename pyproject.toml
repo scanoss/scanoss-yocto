@@ -1,0 +1,8 @@
+# Checks only: this tool is not packaged, it runs from its directory (see README.md).
+
+[tool.mypy]
+# mypy 1.20.0: later versions no longer check for Python 3.9
+packages = ["scanoss_yocto"]
+python_version = "3.9"
+strict = true
+warn_unreachable = true

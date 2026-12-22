@@ -1,11 +1,15 @@
 """The command line."""
 
+from __future__ import annotations
+
 import argparse
 import os
 import sys
 
-from .api import DEFAULT_API_URL
-from .run import run_all
+from .api import DEFAULT_API_URL, Api
+from .errors import ScanossYoctoError
+from .run import Options, run_all
+from .scanner import Scanner
 
 DESCRIPTION = """
 scanoss-yocto: one SPDX 2.2 SBOM of a Yocto image, enriched with SCANOSS data.
@@ -24,14 +28,19 @@ Needs: Python 3.9+, zstd, SCANOSS_API_KEY in the environment, and scanoss-py (or
 """
 
 
-def main():
-    args = parse_args()
-    api_key = os.environ.get('SCANOSS_API_KEY') or sys.exit('SCANOSS_API_KEY is not set')
-    api_url = (args.api_url or os.environ.get('SCANOSS_API_URL') or DEFAULT_API_URL).rstrip('/')
-    run_all(args, api_url, api_key)
+def main() -> None:
+    try:
+        options, api_url = parse_args()
+        api_key = os.environ.get('SCANOSS_API_KEY')
+        if not api_key:
+            raise ScanossYoctoError('SCANOSS_API_KEY is not set')
+        run_all(options, Api(api_url, api_key))
+    except ScanossYoctoError as e:
+        sys.exit(str(e))
 
 
-def parse_args():
+def parse_args() -> tuple[Options, str]:
+    """(what the user asked for, the API's base URL)"""
     p = argparse.ArgumentParser(
         prog='scanoss-yocto.py', description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -61,6 +70,16 @@ def parse_args():
     args = p.parse_args()
     for d in (args.downloads, args.sources, args.tmp_dir):
         if d and not os.path.isdir(d):
-            sys.exit(f'{d} is not a directory')
-    args.scanner_command = (args.scanoss_cli if args.scanner == 'scanoss-cli' else args.scanoss_py).split()
-    return args
+            raise ScanossYoctoError(f'{d} is not a directory')
+    command = args.scanoss_cli if args.scanner == 'scanoss-cli' else args.scanoss_py
+    options = Options(
+        spdx=args.spdx,
+        output=args.output,
+        scanner=Scanner(command.split(), args.scan_dir, args.tmp_dir, args.scanner),
+        downloads=args.downloads,
+        sources=args.sources,
+        scan_kernel=args.scan_kernel,
+        hashes_only=args.hashes_only,
+    )
+    api_url = args.api_url or os.environ.get('SCANOSS_API_URL') or DEFAULT_API_URL
+    return options, api_url.rstrip('/')

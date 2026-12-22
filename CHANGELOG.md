@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The code is split into modules, in the `scanoss_yocto` directory next to `scanoss-yocto.py`. Clone the repository instead of copying the script. Options and output are the same.
+- The code has type hints, checked in CI, and its own data classes and error. Options, messages and output are the same.
 
 ### Fixed
 
