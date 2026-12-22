@@ -41,6 +41,10 @@ class ExtractedLicense(TypedDict, total=False):
     name: str
 
 
+class VerificationCode(TypedDict, total=False):
+    packageVerificationCodeValue: str
+
+
 class SpdxPackage(TypedDict, total=False):
     SPDXID: str
     name: str
@@ -58,6 +62,7 @@ class SpdxPackage(TypedDict, total=False):
     checksums: list[Checksum]
     externalRefs: list[ExternalRef]
     annotations: list[Annotation]
+    packageVerificationCode: VerificationCode
 
 
 ExtractedLicenses = Dict[str, ExtractedLicense]  # by LicenseRef id
@@ -153,6 +158,19 @@ class Scan:
     declared: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     # files per (license, where the scan saw it)
     evidence: Counter[Tuple[str, str]] = field(default_factory=Counter)
+
+
+@dataclass
+class KernelPatches:
+    """What the build's kernel has that its original commit does not, and what the scan says of it."""
+
+    commit: str
+    new: list[str] = field(default_factory=list)  # files
+    modified: list[str] = field(default_factory=list)  # files with added lines
+    blocks: dict[str, str] = field(default_factory=dict)  # scanned part -> 'file lines 10-32'
+    short_blocks: int = 0  # blocks of added lines too short to scan
+    found: dict[str, list[str]] = field(default_factory=dict)  # component -> the files and blocks that match it
+    licenses: dict[str, set[str]] = field(default_factory=dict)  # component -> the licenses it declares
 
 
 @dataclass

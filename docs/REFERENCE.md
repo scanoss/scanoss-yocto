@@ -19,6 +19,7 @@ The SBOM is a best effort based on the data SCANOSS has. A person or an agent sh
 
 - Python 3.9 or later, and `zstd`
 - `scanoss-py` 1.54 or later for `--sources`: `pip install scanoss`
+- `git`, only to check the kernel's patches
 - A SCANOSS API key in `SCANOSS_API_KEY`
 - the `scanoss_yocto` directory next to `scanoss-yocto.py`: clone the repository instead of copying one file
 
@@ -83,7 +84,7 @@ The summary separates the recipes that are not identified in two groups. **No so
 
 `--sources DIR` is the folder where the build writes its per-recipe source archives, `recipe-<name>.tar.zst`: `tmp/deploy/spdx/recipes`, `tmp/deploy/spdx/2.2/recipes` or `tmp/deploy/spdx/<machine>/recipes`, depending on the Yocto version. The script extracts one archive at a time into `--tmp-dir`, scans it and removes the extracted copy, so the largest recipe (the kernel, about 1.5 GB extracted) is what the temporary directory must hold. Already extracted sources work too: one directory per recipe, named `<recipe>`, `<recipe>-<version>` or `recipe-<recipe>`. Each recipe shipped in the image is scanned on its own; build-only recipes are not scanned.
 
-The recipe that builds the Linux kernel is not scanned unless `--scan-kernel` is given: it takes most of the scan time, and its tens of thousands of files match hundreds of kernel trees, so the scan neither identifies it nor says anything usable about its license. It is found by the packages it produces (`kernel-<version>`, `kernel-image…`, `kernel-base`, `kernel-modules`, `kernel-vmlinux…`), so this works for `linux-yocto`, `linux-raspberrypi`, `linux-imx` and others. Recipes that build out-of-tree modules (they produce only `kernel-module-<name>` packages) are scanned as usual. The skipped recipe gets a `Source scan skipped` annotation and is listed in the summary.
+The recipe that builds the Linux kernel is not scanned unless `--scan-kernel` is given: it takes most of the scan time, and its tens of thousands of files match hundreds of kernel trees, so the scan neither identifies it nor says anything usable about its license. It is found by the packages it produces (`kernel-<version>`, `kernel-image…`, `kernel-base`, `kernel-modules`, `kernel-vmlinux…`), so this works for `linux-yocto`, `linux-raspberrypi`, `linux-imx` and others. Recipes that build out-of-tree modules (they produce only `kernel-module-<name>` packages) are scanned as usual. The skipped recipe gets a `Source scan skipped` annotation and is listed in the summary. What your patches add to the kernel is scanned on its own (next section).
 
 Scan results are kept in `--scan-dir` at two levels:
 
@@ -105,6 +106,29 @@ What the scan is used for:
 
 A license reported by the scan is never written to `licenseConcluded`. Scans of open-source code often match files that other projects copied, and those projects' licenses are not the recipe's.
 
+## What your patches add to the kernel
+
+The kernel is identified by repository and commit. With both `--sources` and `--downloads`, the script also checks what the build adds to that commit. It does not read the `.patch` files. It compares the kernel sources Yocto archives, already patched, with the original commit in the git clone Yocto keeps in `DL_DIR/git2`. So it does not matter which layer or `bbappend` a patch comes from, and the patches of one machine are found in the build of that machine: run the script once per machine.
+
+Machines that share a build directory also share the folder of the source archives, so the kernel's archive is always the last one built. **Run the script for a machine before building the next one**, or use one `TMPDIR` per machine. The script compares the archive with the verification code in the image's SPDX: when it belongs to another build, it says so and does not check the patches.
+
+What is scanned:
+
+- every **new file**, whole;
+- every **block of 8 or more added lines** in an existing file, on its own. Inside its file, the rest of the kernel hides it from the scanner.
+
+The result is written as annotations of the kernel recipe: the new and modified files, and the components the added code is known from, each with its declared license, its files and its line numbers. The summary has one line per kernel. This is evidence to review: it changes neither the recipe's identification nor its `licenseConcluded`.
+
+Short blocks are often not recognised. In a test with 30 blocks of each size copied from open-source projects, the scan found none of 6 or 8 lines, 17% of 10 lines, 70% of 15, 93% of 20 and all of 30. A block without a match is not proof that it is your own code. As in any scan, the component named can be a project that copied the code, not the one that wrote it.
+
+When the comparison is not possible, the summary and an annotation say why, and the run goes on. It needs:
+
+- the kernel's `recipe-<name>.tar.zst` under `--sources`, from the same build as the image;
+- a kernel fetched with git, with its commit in the SPDX (Honister's SPDX has no commit);
+- the full clone in `DL_DIR/git2`. A `DL_DIR` that keeps only mirror or shallow tarballs (`git2_….tar.gz`, `gitshallow_….tar.gz`) does not have it.
+
+The comparison reads the clone and never changes it. It extracts the kernel into `--tmp-dir` (about 1.5 GB, removed at the end) and takes about a minute in every run; the scan results are reused. Recipes that build out-of-tree modules (`inherit module`) are not part of this: they are scanned in full, like any other recipe.
+
 ## Reading the summary
 
 The run ends with a summary and the lists below, each only when it has entries. Each list says what to do with it.
@@ -121,6 +145,8 @@ The run ends with a summary and the lists below, each only when it has entries. 
 | `No source to look up` | The recipe has no download, or only `ssh` / `file` URLs: your own code, configuration, packagegroups. | Nothing. |
 | `Scan failed, run again to retry` | The scanner failed on these recipes; the rest of the run is complete. | Run again: only these are scanned. |
 | `Kernel not scanned; --scan-kernel scans it` | The recipe that builds the Linux kernel was not scanned (the default). | Nothing, or run with `--scan-kernel`. |
+| `What the patches add to the kernel` | How many files the build adds or modifies in the original kernel commit, and the components that code is known from. | Review the components and their licenses in the recipe's annotations. |
+| `Kernel patches not checked` | The kernel could not be compared with its original commit. The line says why. | See [What your patches add to the kernel](#what-your-patches-add-to-the-kernel). |
 
 ## Licenses
 

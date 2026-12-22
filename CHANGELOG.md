@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The code that kernel patches add is scanned, with `--sources` and `--downloads`: the build's kernel is compared with its original commit, and new files and blocks of added lines are scanned on their own. The result is in the kernel recipe's annotations and in the summary.
+
 ### Changed
 
 - The code is split into modules, in the `scanoss_yocto` directory next to `scanoss-yocto.py`. Clone the repository instead of copying the script. Options and output are the same.

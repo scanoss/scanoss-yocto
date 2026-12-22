@@ -1863,13 +1863,168 @@ k_sbom = json.load(open(out2))
 summary = p_.stderr[p_.stderr.index('Summary'):]
 check('kernel: not scanned by default; the module recipe is', (p_.returncode, sorted(c[0] for c in scan_calls())), (0, ['mod-example']))
 check('kernel: said in the SBOM', [a['comment'] for a in package(k_sbom, 'SPDXRef-Recipe-linux-imx').get('annotations', [])],
-      ['Source scan skipped: this recipe builds the Linux kernel; run with --scan-kernel to scan it'])
+      ['Source scan skipped: this recipe builds the Linux kernel; run with --scan-kernel to scan it',
+       'Kernel patches not checked: the SPDX gives no git commit for its source'])
 check('kernel: said in the summary', (summary_rows(summary).get('Kernel, not scanned (--scan-kernel)'),
                                       'Kernel not scanned; --scan-kernel scans it (1):\n  linux-imx\n' in summary), ('1', True))
 check('kernel: not counted as missing sources', summary_rows(summary).get('No sources under --sources'), '0')
 clear_scan_log()
 p_ = run_sources('--scan-kernel')
-check('kernel: --scan-kernel scans it', (p_.returncode, [c[0] for c in scan_calls()], 'Kernel' in p_.stderr), (0, ['linux-imx'], False))
+check('kernel: --scan-kernel scans it', (p_.returncode, [c[0] for c in scan_calls()], 'Kernel not scanned' in p_.stderr), (0, ['linux-imx'], False))
+
+# ---------------------------------------------------------------- what the patches of a build add to the kernel
+check('added blocks: lines that look like diff headers; no newline at the end; deletions only', sy.added_blocks(
+    'diff --git a/x.c b/x.c\n--- a/x.c\n+++ b/x.c\n@@ -3 +3,2 @@ int f()\n-old\n\\ No newline at end of file\n+++ b/not-a-file\n+@@ -1 +1 @@\n'
+    '@@ -9,2 +10,0 @@\n-a\n-b\ndiff --git a/y.c b/y.c\n--- a/y.c\n+++ b/y.c\n@@ -0,0 +1 @@\n+z\n\\ No newline at end of file\n'),
+      [('x.c', 3, ['++ b/not-a-file', '@@ -1 +1 @@']), ('y.c', 1, ['z'])])
+
+
+def run_git(*a):
+    subprocess.run(['git', *a], check=True, capture_output=True)
+
+
+def tree_state(directory):
+    return sorted((os.path.join(r, n), os.path.getmtime(os.path.join(r, n))) for r, _, ns in os.walk(directory) for n in ns)
+
+
+kp = os.path.join(e2e, 'kp')
+kp_work, kp_dl, kp_src = (os.path.join(kp, n) for n in ('work', 'dl', 'src'))
+kp_clone = os.path.join(kp_dl, 'git2', 'git.example.com.8443.group.linux.git')
+kp_tree = os.path.join(kp_src, 'linux-imx', 'linux-6.6')  # the sources Yocto archives: the kernel one level down
+for d_ in ('drivers/net', 'kernel', 'include'):
+    os.makedirs(os.path.join(kp_work, d_))
+base_lines = [f'line {i}' for i in range(40)]
+for name_ in ('Makefile', 'Kconfig', 'drivers/net/veth.c', 'kernel/fork.c', 'include/big.h', 'kernel/same.c'):
+    with open(os.path.join(kp_work, name_), 'w') as f:
+        f.write('\n'.join(base_lines) + '\n')
+run_git('init', '-q', kp_work)
+run_git('-C', kp_work, 'add', '-A')
+run_git('-C', kp_work, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'v6.6')
+kp_commit = subprocess.run(['git', '-C', kp_work, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+os.makedirs(os.path.dirname(kp_clone))
+run_git('clone', '-q', '--bare', kp_work, kp_clone)
+shutil.copytree(kp_work, kp_tree, ignore=shutil.ignore_patterns('.git'))
+with open(os.path.join(kp_src, 'linux-imx', '0001-new-driver.patch'), 'w') as f:  # beside the kernel: not part of it
+    f.write('pkg:github/not/seen\n')
+os.makedirs(os.path.join(kp_tree, '.kernel-meta'))
+with open(os.path.join(kp_tree, '.kernel-meta', 'x.cfg'), 'w') as f:
+    f.write('pkg:github/not/seen\n')
+
+
+def kernel_change(path_, text):
+    os.makedirs(os.path.dirname(os.path.join(kp_tree, path_)), exist_ok=True)
+    with open(os.path.join(kp_tree, path_), 'w') as f_:
+        f_.write(text)
+
+
+def with_block(n, first='pkg:github/o/sds'):
+    """The base file with n lines added after its line 10."""
+    return '\n'.join([*base_lines[:10], first, *(f'added {i}' for i in range(n - 1)), *base_lines[10:]]) + '\n'
+
+
+kernel_change('drivers/misc/new/main.c', 'pkg:github/o/driver main\n')
+kernel_change('drivers/misc/new/own.c', 'int own;\n')
+kernel_change('drivers/net/veth.c', with_block(12))
+kernel_change('kernel/fork.c', with_block(3))
+kernel_change('include/big.h', '\n'.join(base_lines[5:]) + '\n')  # lines removed only
+
+
+def kernel_entry(location):
+    return sy.YoctoPackage(spdx={'name': 'linux-imx'}, downloads=[{'downloadLocation': location}])
+
+
+kp_location = f'git+https://git.example.com:8443/group/linux.git@{kp_commit}'
+check('kernel patches: the clone and commit to compare with', sy.original_sources(kernel_entry(kp_location), kp_dl), (kp_clone, kp_commit))
+check('kernel patches: why there is nothing to compare with', [
+    exit_of(sy.original_sources, kernel_entry(kp_location), None),
+    exit_of(sy.original_sources, kernel_entry(kp_location.replace('/group/', '/other/')), kp_dl),
+    exit_of(sy.original_sources, kernel_entry('https://h/linux-6.6.tar.xz'), kp_dl)], [
+    "give the build's DL_DIR with --downloads",
+    'its git clone, git2/git.example.com.8443.other.linux.git, is not in --downloads',
+    'the SPDX gives no git commit for its source'])
+clone_before = tree_state(kp_clone)
+with tempfile.TemporaryDirectory() as parts:
+    changes = sy.collect_changes({}, os.path.join(kp_src, 'linux-imx'), kp_clone, kp_commit, parts)
+    check('kernel patches: new files, modified files, blocks', (changes.new, changes.modified, changes.blocks, changes.short_blocks), (
+        ['drivers/misc/new/main.c', 'drivers/misc/new/own.c'], ['drivers/net/veth.c', 'kernel/fork.c'],
+        {'drivers/net/veth.c.added-11-22.c': 'drivers/net/veth.c lines 11-22'}, 1))
+    check('kernel patches: what is scanned', sorted(sy.hash_files(parts)),
+          ['drivers/misc/new/main.c', 'drivers/misc/new/own.c', 'drivers/net/veth.c.added-11-22.c'])
+    with open(os.path.join(parts, 'drivers/net/veth.c.added-11-22.c')) as f:
+        check('kernel patches: a block has only the added lines', f.read().splitlines(),
+              ['pkg:github/o/sds', *(f'added {i}' for i in range(11))])
+check('kernel patches: the clone in DL_DIR is not changed', tree_state(kp_clone) == clone_before, True)
+with tempfile.TemporaryDirectory() as parts:
+    check('kernel patches: a commit the clone does not have', (
+        exit_of(sy.collect_changes, {}, os.path.join(kp_src, 'linux-imx'), kp_clone, '0123456789' * 4, parts) or '').startswith('git ls-tree failed: '), True)
+    os.makedirs(os.path.join(parts, 'other', 'src'))
+    check('kernel patches: other sources than the commit', exit_of(sy.collect_changes, {}, os.path.join(parts, 'other'), kp_clone, kp_commit, parts),
+          'its sources do not look like that commit')
+
+# the archive of another machine's kernel, in the folder the machines of one build directory share
+check('verification code: as the SPDX defines it (sorted SHA1s)', sy.verification_code(os.path.join(kp_tree, 'drivers')),
+      hashlib.sha1(''.join(sorted(hashlib.sha1(open(os.path.join(kp_tree, 'drivers', n), 'rb').read()).hexdigest() for n in (
+          'net/veth.c', 'misc/new/main.c', 'misc/new/own.c'))).encode()).hexdigest())
+kp_archive = os.path.join(kp, 'recipe-linux-imx.tar.zst')
+with subprocess.Popen(['zstd', '-q', '-o', kp_archive], stdin=subprocess.PIPE) as z, tarfile.open(fileobj=z.stdin, mode='w|') as t:
+    t.add(os.path.join(kp_src, 'linux-imx'), arcname='')
+this_code = {'packageVerificationCode': {'packageVerificationCodeValue': sy.verification_code(os.path.join(kp_src, 'linux-imx'))}}
+other_code = {'packageVerificationCode': {'packageVerificationCodeValue': '0' * 40}}
+with tempfile.TemporaryDirectory() as parts:
+    check('kernel patches: the archive of this image', len(sy.collect_changes(this_code, kp_archive, kp_clone, kp_commit, parts).new), 2)
+with tempfile.TemporaryDirectory() as parts:
+    check("kernel patches: another machine's archive is refused, nothing to scan",
+          (exit_of(sy.collect_changes, other_code, kp_archive, kp_clone, kp_commit, parts), os.listdir(parts)),
+          ('the sources under --sources are not the ones of this image (another machine or build replaced them?); '
+           'run this script before the next build', []))
+
+kernel_doc = kernel_docs('linux-imx', ['kernel-6.6.23-imx-g1'])[1]
+kernel_doc['packages'].append({'SPDXID': 'SPDXRef-Download-linux-imx-1', 'name': 'linux-imx-source-1', 'downloadLocation': kp_location})
+with open(os.path.join(spdx_dir, 'k1.spdx.json'), 'w') as f:
+    json.dump(kernel_doc, f)
+shutil.rmtree(os.path.join(src_root, 'linux-imx'))
+shutil.copytree(os.path.join(kp_src, 'linux-imx'), os.path.join(src_root, 'linux-imx'))
+
+
+def kernel_notes():
+    return [a['comment'] for a in package(json.load(open(out2)), 'SPDXRef-Recipe-linux-imx')['annotations'] if 'ernel patches' in a['comment']]
+
+
+clear_scan_log()
+p_ = run_sources('--downloads', os.path.relpath(kp_dl, e2e), '--tmp-dir', '.')  # relative paths, as in a CI job
+check('kernel patches: only what they add is scanned', (p_.returncode, [c[1:] for c in scan_calls()]),
+      (0, [[None, False, ['drivers/misc/new/main.c', 'drivers/misc/new/own.c', 'drivers/net/veth.c.added-11-22.c']]]))
+check('kernel patches: annotations', kernel_notes(), [
+    f'Kernel patches: compared with its original commit {kp_commit}, this kernel has 2 new and 2 modified files (blocks of added '
+    'lines scanned: 1; shorter than 8 lines, not scanned: 1). New files: drivers/misc/new/main.c, drivers/misc/new/own.c. '
+    'Modified files: drivers/net/veth.c, kernel/fork.c',
+    'Code from other components found in what the kernel patches add: pkg:github/o/driver (no license declared): drivers/misc/new/main.c; '
+    'pkg:github/o/sds (no license declared): drivers/net/veth.c lines 11-22. New files and blocks that match no component: 1 of 3 '
+    '(your own code, code SCANOSS does not know, or too short to be recognised: blocks under 20 lines may not be)'])
+check('kernel patches: the summary', 'What the patches add to the kernel (details in its annotations) (1):\n  linux-imx: 2 new files, 2 modified; '
+      'code from pkg:github/o/driver (1), pkg:github/o/sds (1)\n' in p_.stderr, True)
+k_out = package(json.load(open(out2)), 'SPDXRef-Recipe-linux-imx')
+check('kernel patches: neither the license nor the PURL comes from them', (k_out['licenseConcluded'], 'driver' in (get_purl(k_out) or '')), ('NOASSERTION', False))
+clear_scan_log()
+p_ = run_sources('--downloads', kp_dl)
+check('kernel patches: nothing changed, nothing scanned again', (scan_calls(), len(kernel_notes())), ([], 2))
+kernel_change('drivers/misc/new/more.c', 'pkg:github/o/driver more\n')
+shutil.copy(os.path.join(kp_tree, 'drivers/misc/new/more.c'), os.path.join(src_root, 'linux-imx/linux-6.6/drivers/misc/new/more.c'))
+p_ = run_sources('--downloads', kp_dl)
+check('kernel patches: a new patch, only its file is scanned', [c[3] for c in scan_calls()], [['drivers/misc/new/more.c']])
+with open(os.path.join(src_root, 'linux-imx/linux-6.6/drivers/misc/new/FAIL'), 'w') as f:
+    f.write('x')
+p_ = run_sources('--downloads', kp_dl)
+check('kernel patches: a failed scan is listed, the run goes on', (p_.returncode, 'linux-imx (patches)' in p_.stderr), (0, True))
+p_ = run_sources()
+check('kernel patches: without --downloads, the reason is given', (p_.returncode, kernel_notes(), 'Kernel patches not checked (1):\n' in p_.stderr),
+      (0, ["Kernel patches not checked: give the build's DL_DIR with --downloads"], True))
+shutil.rmtree(os.path.join(src_root, 'linux-imx'))
+shutil.copytree(kp_work, os.path.join(src_root, 'linux-imx'), ignore=shutil.ignore_patterns('.git'))
+clear_scan_log()
+p_ = run_sources('--downloads', kp_dl)
+check('kernel patches: a kernel without patches', (scan_calls(), kernel_notes()), ([], [
+    f'Kernel patches: compared with its original commit {kp_commit}, this kernel has no new files and no added lines']))
 
 clear_scan_log()
 p_ = run_sources('--scanner', 'scanoss-cli', '--scanoss-cli', os.path.join(scan_bin, 'scanoss-cli'))

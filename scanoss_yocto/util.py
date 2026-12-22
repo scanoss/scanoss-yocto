@@ -46,6 +46,14 @@ def file_hashes(path: str) -> tuple[str, str]:
     return md5.hexdigest(), sha256.hexdigest()
 
 
+def file_sha1(path: str) -> str:
+    sha1 = hashlib.sha1(usedforsecurity=False)
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            sha1.update(block)
+    return sha1.hexdigest()
+
+
 def warn(text: str) -> None:
     print(f'warning: {text}', file=sys.stderr)
 
