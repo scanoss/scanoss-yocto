@@ -20,7 +20,7 @@ The SBOM is a best effort based on the data SCANOSS has. A person or an agent sh
 - Python 3.9 or later, and `zstd`
 - `scanoss-py` 1.54 or later for `--sources`: `pip install scanoss`
 - A SCANOSS API key in `SCANOSS_API_KEY`
-- `spdx-licenses.json` next to the script (included)
+- the `scanoss_yocto` directory next to `scanoss-yocto.py`: clone the repository instead of copying one file
 
 Tested with the SPDX 2.2 output of Yocto Scarthgap and of Honister (see [Known limits](#known-limits)).
 
@@ -150,10 +150,11 @@ scanoss:
     matrix:
       - MACHINE: [<machine>]    # one entry per machine
   before_script:
-    - apt-get update -qq && apt-get install -y -qq zstd
+    - apt-get update -qq && apt-get install -y -qq zstd git
     - pip install -q scanoss
+    - git clone -q --depth 1 https://github.com/scanoss/scanoss-yocto.git /opt/scanoss-yocto
   script:
-    - ./scanoss-yocto.py tmp/deploy/images/$MACHINE/<image>-$MACHINE.rootfs.spdx.tar.zst --downloads downloads --sources tmp/deploy/spdx/recipes -o sbom-$MACHINE.spdx.json
+    - /opt/scanoss-yocto/scanoss-yocto.py tmp/deploy/images/$MACHINE/<image>-$MACHINE.rootfs.spdx.tar.zst --downloads downloads --sources tmp/deploy/spdx/recipes -o sbom-$MACHINE.spdx.json
   cache:
     key: scanoss-scans-$MACHINE
     paths: [scanoss-scans/]     # recipes that did not change are not scanned again

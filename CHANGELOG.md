@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The code is split into modules, in the `scanoss_yocto` directory next to `scanoss-yocto.py`. Clone the repository instead of copying the script. Options and output are the same.
+
 ## [3.0.0]
 
 First version in this repository.

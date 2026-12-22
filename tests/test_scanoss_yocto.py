@@ -2,15 +2,31 @@
 
 Usage: python3 tests/test_scanoss_yocto.py [path/to/scanoss-yocto.py]
 """
-import importlib.util
+import importlib
 import os
+import pkgutil
 import sys
 
 SCRIPT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1
                          else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scanoss-yocto.py'))
-spec = importlib.util.spec_from_file_location('sy', SCRIPT)
-sy = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sy)
+sys.path.insert(0, os.path.dirname(SCRIPT))
+MODULES = [importlib.import_module(f'scanoss_yocto.{m.name}') for m in pkgutil.iter_modules(
+    [os.path.join(os.path.dirname(SCRIPT), 'scanoss_yocto')])]
+
+
+class Names:
+    """Every function and constant of the package by its name, wherever it is defined."""
+
+    def __getattr__(self, name):
+        return next(vars(m)[name] for m in MODULES if name in vars(m))
+
+    def __setattr__(self, name, value):  # changed in every module that has it
+        for m in MODULES:
+            if name in vars(m):
+                setattr(m, name, value)
+
+
+sy = Names()
 
 failures = []
 checks = [0]

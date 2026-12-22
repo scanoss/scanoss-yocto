@@ -15,9 +15,10 @@ Tested with Yocto Scarthgap and Honister.
 ## Usage
 
 ```bash
+git clone https://github.com/scanoss/scanoss-yocto.git
 export SCANOSS_API_KEY=<your key>
 
-./scanoss-yocto.py tmp/deploy/images/<machine>/<image>-<machine>.rootfs.spdx.tar.zst \
+scanoss-yocto/scanoss-yocto.py tmp/deploy/images/<machine>/<image>-<machine>.rootfs.spdx.tar.zst \
     --downloads <DL_DIR> \
     --sources tmp/deploy/spdx/recipes \
     -o sbom.spdx.json
