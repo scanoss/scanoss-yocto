@@ -6,6 +6,7 @@ import importlib
 import os
 import pkgutil
 import sys
+from dataclasses import replace
 
 SCRIPT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1
                          else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scanoss-yocto.py'))
@@ -50,12 +51,17 @@ def lexpr(ids, declared, extracted):
 
 
 def exit_of(fn, *a, **kw):
-    """The message a call stops the run with (sys.exit), or None when it returns."""
+    """The message a call stops the run with (ScanossYoctoError), or None when it returns."""
     try:
         fn(*a, **kw)
-    except SystemExit as e:
-        return str(e.code)
+    except sy.ScanossYoctoError as e:
+        return str(e)
     return None
+
+
+def scan_recipe(command, source, scan_dir, name, version='', identify_purl=None, tmp_dir=None, scanner='scanoss-py'):
+    """scan_recipe with a scanner made of these."""
+    return sy.scan_recipe(sy.Scanner(command, scan_dir, tmp_dir, scanner), source, name, version, identify_purl)
 
 
 # split_purl
@@ -72,7 +78,7 @@ check('host tool cross', sy.is_host_tool('gcc-cross-arm'), True)
 check('host tool target', sy.is_host_tool('gnutls'), False)
 
 # license_expression / normalize_id (needs the SPDX list next to the script)
-assert sy.LICENSE_IDS, 'spdx-licenses.json missing next to the script'
+assert sy.spdx_ids()[0], 'spdx-licenses.json missing next to the script'
 ex = {}
 check('lic plain', lexpr(['MIT', 'BSD-2-Clause'], '', ex), 'BSD-2-Clause AND MIT')
 check('lic noassertion skipped', lexpr(['MIT', 'NOASSERTION', 'NONE', ''], '', ex), 'MIT')
@@ -131,23 +137,23 @@ docs = [
          'relatedSpdxElement': 'DocumentRef-package-a:SPDXRef-Package-a'}]},
 ]
 image = sy.read_yocto(docs)
-check('read_yocto keys', sorted(image), ['deps', 'extracted', 'id', 'installed', 'name', 'packages', 'pkg_recipe'])
-check('image name', image['name'], 'example-image.rootfs-1')
-check('image id', image['id'], 'SPDXRef-Image-x')
-check('installed', image['installed'], ['SPDXRef-Package-a'])
-check('pkg->recipe', image['pkg_recipe'], {'SPDXRef-Package-a': 'SPDXRef-Recipe-a'})
-check('deps', sorted(image['deps']), sorted([
+check('read_yocto keys', sorted(vars(image)), ['deps', 'extracted', 'id', 'installed', 'name', 'packages', 'pkg_recipe'])
+check('image name', image.name, 'example-image.rootfs-1')
+check('image id', image.id, 'SPDXRef-Image-x')
+check('installed', image.installed, ['SPDXRef-Package-a'])
+check('pkg->recipe', image.pkg_recipe, {'SPDXRef-Package-a': 'SPDXRef-Recipe-a'})
+check('deps', sorted(image.deps), sorted([
     ('SPDXRef-Recipe-b', 'BUILD_DEPENDENCY_OF', 'SPDXRef-Recipe-a'),
     ('SPDXRef-Recipe-b-native', 'BUILD_DEPENDENCY_OF', 'SPDXRef-Recipe-a'),
     ('SPDXRef-Package-c', 'RUNTIME_DEPENDENCY_OF', 'SPDXRef-Package-a')]))
-check('package kinds', {sid: e['kind'] for sid, e in image['packages'].items()}, {
+check('package kinds', {sid: e.kind for sid, e in image.packages.items()}, {
     'SPDXRef-Image-x': 'image', 'SPDXRef-Package-a': 'package', 'SPDXRef-Recipe-a': 'recipe', 'SPDXRef-Recipe-b': 'recipe',
     'SPDXRef-Recipe-b-native': 'recipe'})
-check('recipe downloads', [d['name'] for d in image['packages']['SPDXRef-Recipe-a']['downloads']], ['a-source-1'])
-pkg = sy.out_package(image['packages']['SPDXRef-Recipe-a'], {})
+check('recipe downloads', [d['name'] for d in image.packages['SPDXRef-Recipe-a'].downloads], ['a-source-1'])
+pkg = sy.out_package(image.packages['SPDXRef-Recipe-a'], {})
 check('recipe has no purl until resolved', get_purl(pkg), None)
 check('recipe download location kept', pkg['downloadLocation'], 'https://github.com/o/a/releases/download/v1/a-1.tar.gz')
-pkg = sy.out_package(image['packages']['SPDXRef-Recipe-b'], {})
+pkg = sy.out_package(image.packages['SPDXRef-Recipe-b'], {})
 check('download location with credentials not written', pkg['downloadLocation'], 'NOASSERTION')
 check('no credentials anywhere in the package', 's3cr3t' in repr(pkg), False)
 check('credentials: user only', sy.location_has_credentials('https://tok@github.com/o/r/a.tar.gz'), True)
@@ -175,8 +181,8 @@ check('top: k', sy.top(sy.Counter({'z': 1, 'y': 1, 'x': 1}), 1), [('x', 1)])
 check('top: all', len(sy.top(sy.Counter({c: 1 for c in 'gfedcba'}), None)), 7)
 check('top: tuple keys', sy.top(sy.Counter({('MIT', 'b'): 1, ('MIT', 'a'): 1})), [(('MIT', 'a'), 1), (('MIT', 'b'), 1)])
 check('dominant: tie is the first alphabetically',
-      sy.dominant({'components': sy.Counter({'pkg:github/z/z': 2, 'pkg:github/a/a': 2})}), ('pkg:github/a/a', 2))
-check('dominant: nothing matched', sy.dominant({'components': sy.Counter()}), (None, 0))
+      sy.dominant(sy.Scan(components=sy.Counter({'pkg:github/z/z': 2, 'pkg:github/a/a': 2}))), ('pkg:github/a/a', 2))
+check('dominant: nothing matched', sy.dominant(sy.Scan(components=sy.Counter())), (None, 0))
 
 # ---------------------------------------------------------------- local HTTP mock (resolve + licenses services)
 import contextlib  # noqa: E402
@@ -344,21 +350,21 @@ for loc in ('git+ssh://git.internal.example/team/example-app.git@abc',
     check(f'url not sent: {loc}', sy.resolve_url_for(loc), None)
 
 recipes_t = {
-    'SPDXRef-Recipe-zeromq': {'spdx': {'name': 'zeromq', 'versionInfo': '4.3.5'}, 'downloads': [dl(z_loc, sha_hex)]},
-    'SPDXRef-Recipe-ply': {'spdx': {'name': 'python3-ply', 'versionInfo': '3.11'},
-                           'downloads': [dl('https://www.dabeaz.com/ply/ply-3.11.tar.gz', 'aa', md5='12' * 16)]},
-    'SPDXRef-Recipe-example-app': {'spdx': {'name': 'example-app', 'versionInfo': '1.2.0'},
-                               'downloads': [dl('git+ssh://git.internal.example/team/example-app.git@abc123')]},
-    'SPDXRef-Recipe-intree': {'spdx': {'name': 'intree', 'versionInfo': '1'},
-                              'downloads': [dl('https://internal.example/src/intree-1.tar.gz', 'bb')]},
-    'SPDXRef-Recipe-zstd': {'spdx': {'name': 'zstd', 'versionInfo': '1.5.5'},
-                            'downloads': [dl('git+https://github.com/facebook/zstd.git@63779c;protocol=https')]},
-    'SPDXRef-Recipe-crypto': {'spdx': {'name': 'python3-cryptography', 'versionInfo': '42.0.5'}, 'downloads': [
+    'SPDXRef-Recipe-zeromq': sy.YoctoPackage(spdx={'name': 'zeromq', 'versionInfo': '4.3.5'}, downloads=[dl(z_loc, sha_hex)]),
+    'SPDXRef-Recipe-ply': sy.YoctoPackage(spdx={'name': 'python3-ply', 'versionInfo': '3.11'},
+                                          downloads=[dl('https://www.dabeaz.com/ply/ply-3.11.tar.gz', 'aa', md5='12' * 16)]),
+    'SPDXRef-Recipe-example-app': sy.YoctoPackage(spdx={'name': 'example-app', 'versionInfo': '1.2.0'},
+                                                  downloads=[dl('git+ssh://git.internal.example/team/example-app.git@abc123')]),
+    'SPDXRef-Recipe-intree': sy.YoctoPackage(spdx={'name': 'intree', 'versionInfo': '1'},
+                                             downloads=[dl('https://internal.example/src/intree-1.tar.gz', 'bb')]),
+    'SPDXRef-Recipe-zstd': sy.YoctoPackage(spdx={'name': 'zstd', 'versionInfo': '1.5.5'},
+                                           downloads=[dl('git+https://github.com/facebook/zstd.git@63779c;protocol=https')]),
+    'SPDXRef-Recipe-crypto': sy.YoctoPackage(spdx={'name': 'python3-cryptography', 'versionInfo': '42.0.5'}, downloads=[
         dl('https://files.pythonhosted.org/packages/source/c/cryptography/cryptography-42.0.5.tar.gz', 'cc'),
-        dl('crate://crates.io/asn1/0.15.5', 'dd', name='crypto-source-5')]},
+        dl('crate://crates.io/asn1/0.15.5', 'dd', name='crypto-source-5')]),
 }
-recipes_t['SPDXRef-Recipe-submod'] = {'spdx': {'name': 'submod', 'versionInfo': '2.0'}, 'downloads': [
-    dl('gitsm+https://github.com/o/submod.git@77aa;protocol=https;branch=main')]}
+recipes_t['SPDXRef-Recipe-submod'] = sy.YoctoPackage(spdx={'name': 'submod', 'versionInfo': '2.0'}, downloads=[
+    dl('gitsm+https://github.com/o/submod.git@77aa;protocol=https;branch=main')])
 sources, meta = sy.resolve_requests(recipes_t, dl_dir)
 by_name = {(s.get('name'), s.get('version')): s for s in sources}
 check('sent: only allowed keys', all(set(s) <= {'id', 'md5', 'url', 'name', 'version'} for s in sources), True)
@@ -402,7 +408,7 @@ def cand(purl, version, by='md5', vm='exact', name=True, notes=()):
 Mock.answers = {zid: [cand('pkg:sourceforge/zeromq.mirror/zeromq', '4.3.5'),
                       cand('pkg:github/zeromq/libzmq', '4.3.5', notes=['SOURCE_URL_MATCH'])]}
 sy.RESOLVE_BATCH = 2
-resolved = sy.resolve_sources(sources, BASE, 'KEY123')
+resolved = sy.resolve_sources(sources, sy.Api(BASE, 'KEY123'))
 posts = [r for r in Mock.requests if r[0] == 'POST']
 check('batches of 2', [len(r[3]['sources']) for r in posts], [min(2, len(sources) - i) for i in range(0, len(sources), 2)])
 check('several batches', len(posts) >= 3, True)
@@ -460,34 +466,34 @@ check('git commit', [sy.git_commit(x) for x in (
     'git://github.com/o/foo.git;protocol=https;branch=main', 'git+https://h/r.git@main',
     'https://h/foo-1.0.tar.gz@abcdef1234567', 'NOASSERTION', '')],
       ['0123456789abcdef0123456789abcdef01234567', 'abcdef1234567', None, None, None, None, None])
-git_entry = {'spdx': {'name': 'linux-imx', 'versionInfo': '6.6.23+git'},
-             'downloads': [dl('git+https://github.com/nxp-imx/linux-imx.git@0123456789abcdef0123456789abcdef01234567')]}
+git_entry = sy.YoctoPackage(spdx={'name': 'linux-imx', 'versionInfo': '6.6.23+git'},
+                            downloads=[dl('git+https://github.com/nxp-imx/linux-imx.git@0123456789abcdef0123456789abcdef01234567')])
 check('git-repo PURL: the repository at the commit', sy.sbom_purl(git_entry, imx, 'git-repo'),
       'pkg:github/nxp-imx/linux-imx@0123456789abcdef0123456789abcdef01234567')
-git_nocommit = {**git_entry, 'downloads': [dl('git://github.com/nxp-imx/linux-imx.git;protocol=https;branch=main')]}
+git_nocommit = replace(git_entry, downloads=[dl('git://github.com/nxp-imx/linux-imx.git;protocol=https;branch=main')])
 check('git-repo PURL: no commit (Honister) -> the recipe version', sy.sbom_purl(git_nocommit, imx, 'git-repo'),
       'pkg:github/nxp-imx/linux-imx@6.6.23%2Bgit')
-git_recipes = {'R-x': git_entry, 'R-ssh': {'spdx': {'name': 'own', 'versionInfo': '1'},
-                                           'downloads': [dl('git+ssh://git.example.com/team/own.git@0123456789abcdef0123456789abcdef01234567')]}}
+git_recipes = {'R-x': git_entry, 'R-ssh': sy.YoctoPackage(spdx={'name': 'own', 'versionInfo': '1'},
+                                                          downloads=[dl('git+ssh://git.example.com/team/own.git@0123456789abcdef0123456789abcdef01234567')])}
 g_sources, g_meta = sy.resolve_requests(git_recipes)
 check('git: the URL is sent with its commit; ssh never', g_sources,
       [{'id': 's1', 'url': 'git+https://github.com/nxp-imx/linux-imx.git@0123456789abcdef0123456789abcdef01234567',
         'name': 'linux-imx', 'version': '6.6.23+git'}])
 g_idents = sy.identify(git_recipes, {'s1': {'id': 's1', 'candidates': [imx]}}, g_meta)
-check('git-repo: identify', (g_idents['R-x']['level'], 'R-ssh' in g_idents), ('git-repo', False))
+check('git-repo: identify', (g_idents['R-x'].level, 'R-ssh' in g_idents), ('git-repo', False))
 g_pkg = {'name': 'linux-imx', 'externalRefs': []}
 sy.apply_identity(git_entry, g_pkg, g_idents['R-x'], 'T')
 check('git-repo: SBOM PURL and note', (get_purl(g_pkg), g_pkg['annotations'][0]['comment'].split(' (source')[0]), (
     'pkg:github/nxp-imx/linux-imx@0123456789abcdef0123456789abcdef01234567',
     'Identified by SCANOSS as pkg:github/nxp-imx/linux-imx: its git download URL names this repository; SCANOSS does not '
     'know the recipe version or commit (the knowledge base keeps releases by tag), so the version written is the commit Yocto fetched'))
-check('git-repo: no other host rule, nothing to accept', sy.identify(git_recipes, {'s1': {'id': 's1', 'candidates': []}}, g_meta)['R-x']['level'], None)
+check('git-repo: no other host rule, nothing to accept', sy.identify(git_recipes, {'s1': {'id': 's1', 'candidates': []}}, g_meta)['R-x'].level, None)
 
 # identify + apply_identity
 idents = sy.identify(recipes_t, resolved, meta)
 z = idents['SPDXRef-Recipe-zeromq']
-check('identified zeromq', (z['identity']['purl'], z['level']), ('pkg:github/zeromq/libzmq', 'file+url'))
-out_t = {sid: {'name': e['spdx']['name'], 'externalRefs': []} for sid, e in recipes_t.items()}
+check('identified zeromq', (z.identity['purl'], z.level), ('pkg:github/zeromq/libzmq', 'file+url'))
+out_t = {sid: {'name': e.spdx['name'], 'externalRefs': []} for sid, e in recipes_t.items()}
 for sid, e in recipes_t.items():
     sy.apply_identity(e, out_t[sid], idents.get(sid), 'T')
 check('sbom purl: registered type, recipe version', get_purl(out_t['SPDXRef-Recipe-zeromq']), 'pkg:github/zeromq/libzmq@4.3.5')
@@ -512,27 +518,27 @@ check('public location: file', sy.public_location('file:///home/u/a.tar.gz'), No
 check('public location: NOASSERTION', sy.public_location('NOASSERTION'), None)
 
 # SCANOSS-only PURL types are not written to the SBOM
-e_bash = {'spdx': {'name': 'bash', 'versionInfo': '5.2.21'}, 'downloads': [dl('https://ftp.gnu.org/gnu/bash/bash-5.2.21.tar.gz')]}
+e_bash = sy.YoctoPackage(spdx={'name': 'bash', 'versionInfo': '5.2.21'}, downloads=[dl('https://ftp.gnu.org/gnu/bash/bash-5.2.21.tar.gz')])
 check('sbom purl: origin with a SCANOSS-only type (gnu) -> its PURL', sy.sbom_purl(e_bash, {'purl': 'pkg:gnu/gnu/bash', 'version': '5.2.21'}),
       'pkg:gnu/gnu/bash@5.2.21')
-check('sbom purl: cpan keeps case', sy.sbom_purl({'spdx': {'name': 'liburi-perl', 'versionInfo': '5.27'}, 'downloads': []},
+check('sbom purl: cpan keeps case', sy.sbom_purl(sy.YoctoPackage(spdx={'name': 'liburi-perl', 'versionInfo': '5.27'}, downloads=[]),
                                                   {'purl': 'pkg:cpan/OALDERS/URI', 'version': '5.27.0'}), 'pkg:cpan/OALDERS/URI@5.27')
 check('sbom purl: cpan keeps case, version in the candidate purl',
-      sy.sbom_purl({'spdx': {'name': 'liburi-perl', 'versionInfo': '5.27'}, 'downloads': []}, {'purl': 'pkg:cpan/OALDERS/URI@5.27.0'}),
+      sy.sbom_purl(sy.YoctoPackage(spdx={'name': 'liburi-perl', 'versionInfo': '5.27'}, downloads=[]), {'purl': 'pkg:cpan/OALDERS/URI@5.27.0'}),
       'pkg:cpan/OALDERS/URI@5.27')
-check('sbom purl: other types lower case', sy.sbom_purl({'spdx': {'name': 'x', 'versionInfo': '1'}, 'downloads': []},
+check('sbom purl: other types lower case', sy.sbom_purl(sy.YoctoPackage(spdx={'name': 'x', 'versionInfo': '1'}, downloads=[]),
                                                         {'purl': 'pkg:github/Owner/Repo', 'version': '1.0'}), 'pkg:github/owner/repo@1')
 # the '+git' rule: a recipe version with '+' (2.39+git, 1.0+gitAUTOINC+abc) is not a release;
 # the identified component's version is written when it has one
-e_glibc = {'spdx': {'name': 'glibc', 'versionInfo': '2.39+git'}, 'downloads': []}
+e_glibc = sy.YoctoPackage(spdx={'name': 'glibc', 'versionInfo': '2.39+git'}, downloads=[])
 check('sbom purl: +git recipe version -> candidate version',
       sy.sbom_purl(e_glibc, {'purl': 'pkg:generic/sourceware.org/glibc', 'version': '2.39.0'}), 'pkg:generic/sourceware.org/glibc@2.39.0')
 check('sbom purl: +git, candidate without version -> recipe version, encoded',
       sy.sbom_purl(e_glibc, {'purl': 'pkg:generic/sourceware.org/glibc'}), 'pkg:generic/sourceware.org/glibc@2.39%2Bgit')
 check('sbom purl: +git, candidate with empty version -> recipe version, encoded',
       sy.sbom_purl(e_glibc, {'purl': 'pkg:generic/sourceware.org/glibc', 'version': ''}), 'pkg:generic/sourceware.org/glibc@2.39%2Bgit')
-e_auto = {'spdx': {'name': 'libnsl2', 'versionInfo': '2.0.1+gitAUTOINC+d4b22e54b5'}, 'downloads': [
-    dl('git+https://github.com/thkukuk/libnsl@d4b22e5;protocol=https')]}
+e_auto = sy.YoctoPackage(spdx={'name': 'libnsl2', 'versionInfo': '2.0.1+gitAUTOINC+d4b22e54b5'}, downloads=[
+    dl('git+https://github.com/thkukuk/libnsl@d4b22e5;protocol=https')])
 check('sbom purl: +gitAUTOINC -> candidate version', sy.sbom_purl(e_auto, {'purl': 'pkg:github/thkukuk/libnsl', 'version': 'd4b22e5'}),
       'pkg:github/thkukuk/libnsl@d4b22e5')
 check('sbom purl: +git without origin -> generic, recipe version encoded', sy.sbom_purl(e_auto),
@@ -540,15 +546,16 @@ check('sbom purl: +git without origin -> generic, recipe version encoded', sy.sb
 check('sbom purl: +git, origin with a SCANOSS-only type -> its PURL, the component version',
       sy.sbom_purl(e_glibc, {'purl': 'pkg:gnu/gnu/glibc', 'version': '2.39.0'}), 'pkg:gnu/gnu/glibc@2.39.0')
 check('sbom purl: release version unaffected by the candidate version',
-      sy.sbom_purl({'spdx': {'name': 'z', 'versionInfo': '4.3.5'}, 'downloads': []}, {'purl': 'pkg:github/zeromq/libzmq', 'version': 'v4.3.5'}),
+      sy.sbom_purl(sy.YoctoPackage(spdx={'name': 'z', 'versionInfo': '4.3.5'},
+                                   downloads=[]), {'purl': 'pkg:github/zeromq/libzmq', 'version': 'v4.3.5'}),
       'pkg:github/zeromq/libzmq@4.3.5')
-check('sbom purl: credentials dropped', sy.sbom_purl({'spdx': {'name': 'a', 'versionInfo': '1'}, 'downloads': [
-    dl('https://u:p@host.example/a-1.tar.gz')]}), 'pkg:generic/a@1?download_url=https://host.example/a-1.tar.gz')
-check('sbom purl: nothing to build from', sy.sbom_purl({'spdx': {'name': 'pg', 'versionInfo': '1'}, 'downloads': []}), None)
-e_gnu = {'spdx': {'name': 'bash'}, 'downloads': [dl('https://ftp.gnu.org/gnu/bash/bash-5.2.21.tar.gz')]}
+check('sbom purl: credentials dropped', sy.sbom_purl(sy.YoctoPackage(spdx={'name': 'a', 'versionInfo': '1'}, downloads=[
+    dl('https://u:p@host.example/a-1.tar.gz')])), 'pkg:generic/a@1?download_url=https://host.example/a-1.tar.gz')
+check('sbom purl: nothing to build from', sy.sbom_purl(sy.YoctoPackage(spdx={'name': 'pg', 'versionInfo': '1'}, downloads=[])), None)
+e_gnu = sy.YoctoPackage(spdx={'name': 'bash'}, downloads=[dl('https://ftp.gnu.org/gnu/bash/bash-5.2.21.tar.gz')])
 o_gnu = {'name': 'bash', 'externalRefs': []}
-info_gnu = {'identity': rule, 'level': 'url', 'cands': [rule], 'result': {'candidates': [rule]},
-            'how': 'download URL', 'download': e_gnu['downloads'][0], 'others': []}
+info_gnu = sy.Identification(identity=rule, level='url', cands=[rule], result={'candidates': [rule]},
+                             how='download URL', download=e_gnu.downloads[0], others=[])
 sy.apply_identity(e_gnu, o_gnu, info_gnu, 'T')
 check('origin with a SCANOSS-only type is the SBOM purl', o_gnu['externalRefs'][-1]['referenceLocator'], 'pkg:gnu/gnu/bash')
 check('no "built from the recipe" note for it', any('built from the' in a['comment'] for a in o_gnu['annotations']), False)
@@ -561,7 +568,7 @@ check('resolution note text', sy.resolution_note(info_gnu),
 cid = by_name[('asn1', '0.15.5')]['id']
 resolved2 = {cid: {'id': cid, 'candidates': [cand('pkg:cargo/asn1', '0.15.5', notes=['SOURCE_URL_MATCH'])]}}
 idents2 = sy.identify(recipes_t, resolved2, meta)
-check('secondary source not the identity', idents2['SPDXRef-Recipe-crypto']['identity'], None)
+check('secondary source not the identity', idents2['SPDXRef-Recipe-crypto'].identity, None)
 o_c = {'name': 'c', 'externalRefs': []}
 sy.apply_identity(recipes_t['SPDXRef-Recipe-crypto'], o_c, idents2['SPDXRef-Recipe-crypto'], 'T')
 check('secondary source annotated', any('asn1-0.15.5.crate: pkg:cargo/asn1@0.15.5' in a['comment'] for a in o_c['annotations']), True)
@@ -570,36 +577,36 @@ check('secondary source annotated', any('asn1-0.15.5.crate: pkg:cargo/asn1@0.15.
 R_URL = BASE + '/v3/components/resolve'
 for status in (401, 403):
     Mock.status, Mock.requests = status, []
-    check(f'resolve {status}: exits, key message', exit_of(sy.resolve_sources, sources, BASE, 'K'),
+    check(f'resolve {status}: exits, key message', exit_of(sy.resolve_sources, sources, sy.Api(BASE, 'K')),
           f'SCANOSS refused the request (HTTP {status} at {R_URL}): check SCANOSS_API_KEY and its access')
     check(f'resolve {status}: stops at the first request', len(Mock.requests), 1)
 for status in (404, 500, 503):
     Mock.status, Mock.requests = status, []
-    check(f'resolve {status}: exits', exit_of(sy.resolve_sources, sources, BASE, 'K'),
+    check(f'resolve {status}: exits', exit_of(sy.resolve_sources, sources, sy.Api(BASE, 'K')),
           f'SCANOSS answered HTTP {status} at {R_URL}; nothing was written, run again later')
     check(f'resolve {status}: stops at the first request', len(Mock.requests), 1)
 Mock.status, Mock.requests = 200, []
 check('resolve does not follow redirects (key not resent)',
-      (exit_of(sy.resolve_sources, sources, BASE + '/redirect-ok', 'K'), [r[1] for r in Mock.requests]),
+      (exit_of(sy.resolve_sources, sources, sy.Api(BASE + '/redirect-ok', 'K')), [r[1] for r in Mock.requests]),
       (f'SCANOSS answered HTTP 302 at {BASE}/redirect-ok/v3/components/resolve; nothing was written, run again later',
        ['/redirect-ok/v3/components/resolve']))
 check('no-redirect handler refuses every redirect', sy._NoRedirects().redirect_request(None, None, 302, 'Found', {}, BASE), None)
-msg = exit_of(sy.resolve_sources, sources, CLOSED, 'K')
+msg = exit_of(sy.resolve_sources, sources, sy.Api(CLOSED, 'K'))
 check('resolve unreachable: exits', (msg or '').startswith(f'SCANOSS is not reachable at {CLOSED}/v3/components/resolve: '), True)
 for body in (b'[]', b'"ok"', b'null'):
     Mock.raw_body, Mock.requests = body, []
-    check(f'resolve body {body.decode()}: exits', exit_of(sy.resolve_sources, sources, BASE, 'K'), f'unexpected answer from {R_URL}')
+    check(f'resolve body {body.decode()}: exits', exit_of(sy.resolve_sources, sources, sy.Api(BASE, 'K')), f'unexpected answer from {R_URL}')
     check(f'resolve body {body.decode()}: stops at the first request', len(Mock.requests), 1)
 Mock.raw_body = b'<html>gateway</html>'
-check('resolve body not JSON: exits', exit_of(sy.resolve_sources, sources, BASE, 'K') is not None, True)
+check('resolve body not JSON: exits', exit_of(sy.resolve_sources, sources, sy.Api(BASE, 'K')) is not None, True)
 Mock.raw_body = b'{}'
-check('resolve empty object: no results, no exit', sy.resolve_sources(sources, BASE, 'K'), {})
+check('resolve empty object: no results, no exit', sy.resolve_sources(sources, sy.Api(BASE, 'K')), {})
 Mock.raw_body = None
-check('api_post returns the object', sorted(sy.api_post(R_URL, {'sources': [{'id': 's1', 'md5': 'ab'}]}, 'K')), ['results', 'status'])
-check('no sources: no request, no exit', (sy.resolve_sources([], CLOSED, 'K'), sy.identify(recipes_t, {}, {})), ({}, {}))
+check('Api.post returns the object', sorted(sy.Api(BASE, 'K').post(sy.RESOLVE_PATH, {'sources': [{'id': 's1', 'md5': 'ab'}]})), ['results', 'status'])
+check('no sources: no request, no exit', (sy.resolve_sources([], sy.Api(CLOSED, 'K')), sy.identify(recipes_t, {}, {})), ({}, {}))
 idents_none = sy.identify(recipes_t, {}, meta)
-check('nothing resolved: no identity, no built-in rules', {v['identity'] for v in idents_none.values()}, {None})
-check('nothing resolved: no level', {v['level'] for v in idents_none.values()}, {None})
+check('nothing resolved: no identity, no built-in rules', {v.identity for v in idents_none.values()}, {None})
+check('nothing resolved: no level', {v.level for v in idents_none.values()}, {None})
 
 
 # ---------------------------------------------------------------- B2: the scan confirms, never sets
@@ -628,16 +635,16 @@ per = {
         [(f'busybox-1.36.1/b{i}.c', match('pkg:github/mirror/busybox', ('MIT', 'component_declared'))) for i in range(4)]),
     'R-avahi': scan_of([(f'avahi/a{i}.c', match(f'pkg:github/x/c{i}', ('LGPL-2.1', 'component_declared'))) for i in range(4)]),
 }
-check('scan files incl. unmatched', per['R-zlib']['files'], 10)
-check('scan dominant', per['R-zlib']['components'].most_common(1), [('pkg:github/madler/zlib', 8)])
+check('scan files incl. unmatched', per['R-zlib'].files, 10)
+check('scan dominant', per['R-zlib'].components.most_common(1), [('pkg:github/madler/zlib', 8)])
 check('scan dominant()', sy.dominant(per['R-zlib']), ('pkg:github/madler/zlib', 8))
-check('scan declared licenses per component', {c: dict(n) for c, n in per['R-zlib']['declared'].items()},
+check('scan declared licenses per component', {c: dict(n) for c, n in per['R-zlib'].declared.items()},
       {'pkg:github/madler/zlib': {'Zlib': 8}, 'pkg:github/other/agpl-thing': {'AGPL-3.0': 1}})
-check('scan evidence', dict(per['R-zlib']['evidence']),
+check('scan evidence', dict(per['R-zlib'].evidence),
       {('Zlib', 'component_declared'): 8, ('AGPL-3.0', 'component_declared'): 1, ('AGPL-3.0', 'file_header'): 1})
-check('scan: purl version and case folded', dict(scan_of([('a.c', match('pkg:github/Madler/Zlib@1.3'))])['components']),
+check('scan: purl version and case folded', dict(scan_of([('a.c', match('pkg:github/Madler/Zlib@1.3'))]).components),
       {'pkg:github/madler/zlib': 1})
-check('scan: first real match counts', dict(scan_of([('a.c', [{'id': 'none'}, *match('pkg:github/a/a'), *match('pkg:github/b/b')])])['components']),
+check('scan: first real match counts', dict(scan_of([('a.c', [{'id': 'none'}, *match('pkg:github/a/a'), *match('pkg:github/b/b')])]).components),
       {'pkg:github/a/a': 1})
 with open(os.path.join(tmp, 'notresults.json'), 'w') as f:
     json.dump(['not', 'results'], f)
@@ -651,23 +658,23 @@ def recipe_pkg(declared, concluded='NOASSERTION'):
 
 p = recipe_pkg('Zlib')
 v = sy.apply_scan(p, per['R-zlib'], 'T')
-check('confirmed: zlib', (v['status'], p['licenseConcluded'], v['concluded']), ('confirmed', 'Zlib', True))
+check('confirmed: zlib', (v.status, p['licenseConcluded'], v.concluded), ('confirmed', 'Zlib', True))
 check('confirmed annotation', p['annotations'][0]['comment'],
       'Confirmed by source scan: pkg:github/madler/zlib, 8 of 10 files')
 check('scan license never concluded (no AGPL)', 'AGPL' in p['licenseConcluded'], False)
 
 p = recipe_pkg('NONE')
 v = sy.apply_scan(p, per['R-example-app'], 'T')
-check('no declared license: never concluded', (v['status'], p['licenseConcluded']), ('no_declared', 'NOASSERTION'))
-check('no declared: differs not reported', v['differs'], False)
+check('no declared license: never concluded', (v.status, p['licenseConcluded']), ('no_declared', 'NOASSERTION'))
+check('no declared: differs not reported', bool(v.outside), False)
 check('no declared: lists components', 'pkg:github/someone/gpl-tool (3 files)' in p['annotations'][0]['comment'], True)
 p = recipe_pkg('NOASSERTION')
-check('NOASSERTION declared: never concluded', (sy.apply_scan(p, per['R-example-app'], 'T')['status'], p['licenseConcluded']),
+check('NOASSERTION declared: never concluded', (sy.apply_scan(p, per['R-example-app'], 'T').status, p['licenseConcluded']),
       ('no_declared', 'NOASSERTION'))
 
 p = recipe_pkg('GPL-2.0-only AND LicenseRef-bzip2-1.0.4')
 v = sy.apply_scan(p, per['R-busybox'], 'T')
-check('not confirmed: busybox MIT', (v['status'], v['differs'], p['licenseConcluded']),
+check('not confirmed: busybox MIT', (v.status, bool(v.outside), p['licenseConcluded']),
       ('not_confirmed', True, 'NOASSERTION'))
 note = p['annotations'][0]['comment']
 check('not confirmed annotation', note,
@@ -678,37 +685,37 @@ check('license note says nothing about the identification', ('confirmed' in note
 
 p = recipe_pkg('LGPL-2.1-or-later')
 v = sy.apply_scan(p, per['R-avahi'], 'T')
-check('not confirmed: share below 50%', (v['status'], v['differs'], p['licenseConcluded']),
+check('not confirmed: share below 50%', (v.status, bool(v.outside), p['licenseConcluded']),
       ('not_confirmed', False, 'NOASSERTION'))
 check('license note: within the declared license, too few files', p['annotations'][0]['comment'].split('. Top')[0],
       'Source scan: 4 files. Licenses declared by the dominant component pkg:github/x/c0 (1 of 4 files): LGPL-2.1 '
       "(within the recipe's declared license, but it matches too few files to confirm it)")
 p = recipe_pkg('MIT')
-sy.apply_scan(p, {'files': 4, 'components': sy.Counter({'pkg:github/a/b': 4}), 'declared': {}, 'evidence': sy.Counter()}, 'T')
+sy.apply_scan(p, sy.Scan(files=4, components=sy.Counter({'pkg:github/a/b': 4}), declared={}, evidence=sy.Counter()), 'T')
 check('license note: dominant declares no license', p['annotations'][0]['comment'].split('. Top')[0],
       'Source scan: 4 files. The dominant component pkg:github/a/b (4 of 4 files) declares no license')
 p = recipe_pkg('MIT')
-sy.apply_scan(p, {'files': 3, 'components': sy.Counter(), 'declared': {}, 'evidence': sy.Counter()}, 'T')
+sy.apply_scan(p, sy.Scan(files=3, components=sy.Counter(), declared={}, evidence=sy.Counter()), 'T')
 check('license note: nothing matched', p['annotations'][0]['comment'],
       'Source scan: 3 files. No file matched a component. Top components: none. Top license evidence: none')
 
 p = recipe_pkg('Zlib', concluded='Zlib AND MIT')
 v = sy.apply_scan(p, per['R-zlib'], 'T')
-check('API license takes precedence', (v['status'], p['licenseConcluded'], v['concluded']),
+check('API license takes precedence', (v.status, p['licenseConcluded'], v.concluded),
       ('confirmed', 'Zlib AND MIT', False))
 check('API precedence annotated', 'license API kept' in p['annotations'][0]['comment'], True)
 
-rec_nolic = {'files': 4, 'components': sy.Counter({'pkg:github/a/b': 4}), 'declared': {}, 'evidence': sy.Counter()}
-rec_minor = {'files': 10, 'components': sy.Counter({'pkg:github/z/z': 9}),
-             'declared': {'pkg:github/z/z': sy.Counter({'MPL-2.0': 9, 'GPL-3.0-only': 1})}, 'evidence': sy.Counter()}
+rec_nolic = sy.Scan(files=4, components=sy.Counter({'pkg:github/a/b': 4}), declared={}, evidence=sy.Counter())
+rec_minor = sy.Scan(files=10, components=sy.Counter({'pkg:github/z/z': 9}),
+                    declared={'pkg:github/z/z': sy.Counter({'MPL-2.0': 9, 'GPL-3.0-only': 1})}, evidence=sy.Counter())
 v = sy.judge_scan(rec_minor, 'MPL-2.0')
-check('one outside license blocks confirmation', (v['status'], v['outside']), ('not_confirmed', [('GPL-3.0-only', 1)]))
-check('dominant declares nothing: not confirmed', sy.judge_scan(rec_nolic, 'MIT')['status'], 'not_confirmed')
+check('one outside license blocks confirmation', (v.status, v.outside), ('not_confirmed', [('GPL-3.0-only', 1)]))
+check('dominant declares nothing: not confirmed', sy.judge_scan(rec_nolic, 'MIT').status, 'not_confirmed')
 check('family: GPL-2.0 vs -only / -or-later', sy.families('GPL-2.0-only OR GPL-2.0-or-later OR GPL-2.0+'), {'gpl-2.0'})
 check('family skips exceptions', sy.families('GPL-2.0-only WITH Linux-syscall-note AND MIT'), {'gpl-2.0', 'mit'})
-rec_gpl = {'files': 2, 'components': sy.Counter({'pkg:github/t/k': 2}),
-           'declared': {'pkg:github/t/k': sy.Counter({'GPL-2.0': 2})}, 'evidence': sy.Counter()}
-check('confirmed across family', sy.judge_scan(rec_gpl, 'GPL-2.0-only WITH Linux-syscall-note')['status'], 'confirmed')
+rec_gpl = sy.Scan(files=2, components=sy.Counter({'pkg:github/t/k': 2}),
+                  declared={'pkg:github/t/k': sy.Counter({'GPL-2.0': 2})}, evidence=sy.Counter())
+check('confirmed across family', sy.judge_scan(rec_gpl, 'GPL-2.0-only WITH Linux-syscall-note').status, 'confirmed')
 
 # ---------------------------------------------------------------- B3: valid SPDX expressions
 ex = {}
@@ -801,7 +808,7 @@ LICENSES = {('pkg:deb/debian/curl', '8.7.1'): lic_item('8.7.1', 'curl', ['curl']
 Mock.licenses = LICENSES
 lookups = [(c['purl'], c['version']) for c in (c_first, c_second, c_third, c_url)]
 sy.LICENSES_BATCH = 3
-answers = sy.fetch_licenses(lookups + lookups[:1], BASE, 'K')
+answers = sy.fetch_licenses(lookups + lookups[:1], sy.Api(BASE, 'K'))
 posts = [r for r in Mock.requests if r[0] == 'POST']
 check('v3 licenses path', {r[1] for r in posts}, {'/v3/licenses'})
 check('v3 licenses batches (deduplicated)', [len(r[3]['components']) for r in posts], [3, 1])
@@ -816,18 +823,18 @@ for status, want in ((401, f'SCANOSS refused the request (HTTP 401 at {L_URL}): 
                      (404, f'SCANOSS answered HTTP 404 at {L_URL}; nothing was written, run again later'),
                      (500, f'SCANOSS answered HTTP 500 at {L_URL}; nothing was written, run again later')):
     Mock.lic_status, Mock.requests = status, []
-    check(f'v3 licenses {status}: exits', (exit_of(sy.fetch_licenses, lookups, BASE, 'K'), len(Mock.requests)), (want, 1))
+    check(f'v3 licenses {status}: exits', (exit_of(sy.fetch_licenses, lookups, sy.Api(BASE, 'K')), len(Mock.requests)), (want, 1))
 Mock.lic_status, Mock.requests = 200, []
 check('v3 licenses unreachable: exits',
-      (exit_of(sy.fetch_licenses, lookups, CLOSED, 'K') or '').startswith(f'SCANOSS is not reachable at {CLOSED}/v3/licenses: '), True)
+      (exit_of(sy.fetch_licenses, lookups, sy.Api(CLOSED, 'K')) or '').startswith(f'SCANOSS is not reachable at {CLOSED}/v3/licenses: '), True)
 check('v3 licenses does not follow redirects',
-      (exit_of(sy.fetch_licenses, lookups, BASE + '/redirect-ok', 'K'), [r[1] for r in Mock.requests]),
+      (exit_of(sy.fetch_licenses, lookups, sy.Api(BASE + '/redirect-ok', 'K')), [r[1] for r in Mock.requests]),
       (f'SCANOSS answered HTTP 302 at {BASE}/redirect-ok/v3/licenses; nothing was written, run again later', ['/redirect-ok/v3/licenses']))
 Mock.raw_body, Mock.requests = b'[]', []
-check('v3 licenses body []: exits', (exit_of(sy.fetch_licenses, lookups, BASE, 'K'), len(Mock.requests)),
+check('v3 licenses body []: exits', (exit_of(sy.fetch_licenses, lookups, sy.Api(BASE, 'K')), len(Mock.requests)),
       (f'unexpected answer from {L_URL}', 1))
 Mock.raw_body = None
-check('v3 licenses: nothing to ask, no request', sy.fetch_licenses([], CLOSED, 'K'), {})
+check('v3 licenses: nothing to ask, no request', sy.fetch_licenses([], sy.Api(CLOSED, 'K')), {})
 
 
 def lic_case(cands, licenses, declared='NOASSERTION'):
@@ -835,8 +842,8 @@ def lic_case(cands, licenses, declared='NOASSERTION'):
     Mock.licenses, Mock.requests = licenses, []
     out_ = {'R': {'name': 'r', 'licenseDeclared': declared, 'licenseConcluded': 'NOASSERTION',
                   'externalRefs': [sy.purl_ref(sy.candidate_purl(cands[0]))]}}
-    idents_ = {'R': {'identity': cands[0], 'level': 'file', 'cands': cands, 'download': dl('https://curl.se/download/curl-8.7.1.tar.xz')}}
-    origin = sy.apply_licenses(out_, idents_, BASE, 'K', {}, 'T')
+    idents_ = {'R': sy.Identification(identity=cands[0], level='file', cands=cands, download=dl('https://curl.se/download/curl-8.7.1.tar.xz'))}
+    origin = sy.apply_licenses(out_, idents_, sy.Api(BASE, 'K'), {}, 'T')
     notes = [a['comment'] for a in out_['R'].get('annotations', [])]
     return origin.get('R'), out_['R']['licenseConcluded'], notes, get_purl(out_['R'])
 
@@ -925,7 +932,7 @@ check('url_rule: first candidate used', (o, lic), ('license API (first candidate
 Mock.requests = []
 out_none = {'R': {'name': 'r', 'licenseDeclared': 'MIT', 'licenseConcluded': 'NOASSERTION'}}
 check('not identified: no license asked, nothing concluded',
-      (sy.apply_licenses(out_none, {'R': {'identity': None, 'cands': [c_first]}}, BASE, 'K', {}, 'T'),
+      (sy.apply_licenses(out_none, {'R': sy.Identification(identity=None, cands=[c_first])}, sy.Api(BASE, 'K'), {}, 'T'),
        out_none['R']['licenseConcluded'], Mock.requests), ({}, 'NOASSERTION', []))
 check('part of: a recipe that builds one part of a project; distribution prefixes and versions are not parts',
       [sy.part_of(r, p_) for r, p_ in [('util-linux-libuuid', 'pkg:github/karelzak/util-linux'), ('glib-2.0', 'pkg:github/gnome/glib'),
@@ -937,7 +944,7 @@ Mock.licenses = {('pkg:github/karelzak/util-linux', '2.39.3'): lic_item('2.39.3'
 c_part = cand('pkg:github/karelzak/util-linux', '2.39.3', 'scan')
 out_part = {'R': {'name': 'util-linux-libuuid', 'licenseDeclared': 'BSD-3-Clause', 'licenseConcluded': 'NOASSERTION'}}
 check('part of a project: its licenses are an annotation, not licenseConcluded',
-      (sy.apply_licenses(out_part, {'R': {'identity': c_part, 'cands': [c_part]}}, BASE, 'K', {}, 'T'),
+      (sy.apply_licenses(out_part, {'R': sy.Identification(identity=c_part, cands=[c_part])}, sy.Api(BASE, 'K'), {}, 'T'),
        out_part['R']['licenseConcluded'], [a['comment'] for a in out_part['R']['annotations']]),
       ({}, 'NOASSERTION', ['Licenses SCANOSS has for pkg:github/karelzak/util-linux@2.39.3: GPL-2.0; not used as licenseConcluded: '
                            "the recipe builds one part of util-linux; the licenses are the whole project's"]))
@@ -945,7 +952,7 @@ Mock.licenses = saved_licenses
 Mock.lic_status = 500
 check('apply_licenses: an API error stops the run',
       exit_of(sy.apply_licenses, {'R': {'name': 'r', 'licenseDeclared': 'MIT', 'licenseConcluded': 'NOASSERTION'}},
-              {'R': {'identity': c_first, 'cands': [c_first], 'download': dl('https://curl.se/curl-8.7.1.tar.xz')}}, BASE, 'K', {}, 'T'),
+              {'R': sy.Identification(identity=c_first, cands=[c_first], download=dl('https://curl.se/curl-8.7.1.tar.xz'))}, sy.Api(BASE, 'K'), {}, 'T'),
       f'SCANOSS answered HTTP 500 at {L_URL}; nothing was written, run again later')
 Mock.lic_status = 200
 
@@ -1024,17 +1031,17 @@ Mock.requests, Mock.evidence, Mock.ev_status = [], {('pkg:github/madler/zlib', '
                                                     ('pkg:github/libffi/libffi', '3.4.6'): ffi_ev,
                                                     ('pkg:github/o/old', '2'): ev_item('1', [('LICENSE', [det('GPL-3.0-only')])]),
                                                     ('pkg:github/o/near', '2.3'): ev_item('2.1', [('COPYING', [det('BSD-3-Clause')])])}, 200
-ev_idents = {'R-zlib': {'identity': cand('pkg:github/madler/zlib', '1.3.1')},
-             'R-ffi': {'identity': cand('pkg:github/libffi/libffi', '3.4.6')},
-             'R-old': {'identity': cand('pkg:github/o/old', '2')},
-             'R-near': {'identity': cand('pkg:github/o/near', '2.3')},
-             'R-nov': {'identity': dict(cand('pkg:github/o/nov', '1'), version_match='none', notes=['VERSION_NOT_FOUND'])},
-             'R-git': {'identity': cand('pkg:github/o/git', '', 'url_rule')},
-             'R-none': {'identity': cand('pkg:github/o/none', '5')},
-             'R-unid': {'identity': None}}
+ev_idents = {'R-zlib': sy.Identification(identity=cand('pkg:github/madler/zlib', '1.3.1')),
+             'R-ffi': sy.Identification(identity=cand('pkg:github/libffi/libffi', '3.4.6')),
+             'R-old': sy.Identification(identity=cand('pkg:github/o/old', '2')),
+             'R-near': sy.Identification(identity=cand('pkg:github/o/near', '2.3')),
+             'R-nov': sy.Identification(identity=dict(cand('pkg:github/o/nov', '1'), version_match='none', notes=['VERSION_NOT_FOUND'])),
+             'R-git': sy.Identification(identity=cand('pkg:github/o/git', '', 'url_rule')),
+             'R-none': sy.Identification(identity=cand('pkg:github/o/none', '5')),
+             'R-unid': sy.Identification(identity=None)}
 ev_out = {sid: {'name': sid, 'licenseDeclared': 'MIT', 'licenseConcluded': 'NOASSERTION'} for sid in ev_idents}
 sy.EVIDENCE_BATCH = 2
-found = sy.apply_evidence(ev_out, ev_idents, BASE, 'K', 'T')
+found = sy.apply_evidence(ev_out, ev_idents, sy.Api(BASE, 'K'), 'T')
 posts = [r for r in Mock.requests if r[0] == 'POST']
 check('evidence: path, batches, only identities with the version',
       ({r[1] for r in posts}, [len(r[3]['components']) for r in posts], sorted(c['purl'] for r in posts for c in r[3]['components'])),
@@ -1059,12 +1066,12 @@ check('evidence: never declared or concluded', {(p_['licenseDeclared'], p_['lice
       {('MIT', 'NOASSERTION')})
 check('evidence: nothing for the others', [sid for sid, p_ in ev_out.items() if p_.get('annotations')], ['R-zlib', 'R-ffi', 'R-near'])
 Mock.ev_status = 500
-(found, err) = stderr_of(sy.apply_evidence, ev_out, ev_idents, BASE, 'K', 'T')
+(found, err) = stderr_of(sy.apply_evidence, ev_out, ev_idents, sy.Api(BASE, 'K'), 'T')
 check('evidence: a failing service is a warning, not the end of the run', (found, err.splitlines()), ({}, [
     f'warning: SCANOSS answered HTTP 500 at {BASE}/v3/license/evidence',
     'warning: licenses detected in root license files are left out of the SBOM']))
 Mock.ev_status, Mock.evidence = 200, {}
-check('evidence: nothing identified, nothing asked', (sy.apply_evidence({}, {'R': {'identity': None}}, CLOSED, 'K', 'T')), {})
+check('evidence: nothing identified, nothing asked', (sy.apply_evidence({}, {'R': sy.Identification(identity=None)}, sy.Api(CLOSED, 'K'), 'T')), {})
 
 # ---------------------------------------------------------------- main(): the whole run against the mock
 import re  # noqa: E402
@@ -1356,81 +1363,81 @@ def clear_scan_log():
         os.remove(scan_log)
 
 
-path, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', 'pkg:github/o/a')
+path, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', 'pkg:github/o/a')
 check('scan: identify passed, key in the environment and not on the command line', scan_calls(),
       [['a', {'components': [{'purl': 'pkg:github/o/a'}]}, False, ['m0.c', 'm1.c', 'm2.c', 'm3.c']]])
 check('scan: not reused first time', (path, reused), (os.path.join(scan_dir, 'a_1.json'), False))
 check('scan: cache key written', sy.read_json(os.path.join(scan_dir, 'a_1.key.json')),
       {'identify': 'pkg:github/o/a', 'sources': sy.sources_digest(src_a)})
-path, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', 'pkg:github/o/a')
+path, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', 'pkg:github/o/a')
 check('scan: reused with the same identify', (reused, len(scan_calls())), (True, 1))
-path, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+path, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: rescanned when identify changes', (reused, scan_calls()[-1][1], sy.read_json(os.path.join(scan_dir, 'a_1.key.json'))),
       (False, None, {'identify': None, 'sources': sy.sources_digest(src_a)}))
 rec = sy.read_scan(path)
-_, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '2', None)
+_, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '2', None)
 check('scan: a new recipe version is scanned again', reused, False)
-check('scan summary', (rec['files'], rec['components'].most_common(1)), (4, [('pkg:github/o/a', 3)]))
+check('scan summary', (rec.files, rec.components.most_common(1)), (4, [('pkg:github/o/a', 3)]))
 
 # the cache follows the source tree: an added file or a changed size scans again
 n_calls = len(scan_calls())
-_, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+_, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: unchanged sources reused', (reused, len(scan_calls()) - n_calls), (True, 0))
 digest_before = sy.sources_digest(src_a)
 os.makedirs(os.path.join(src_a, 'src'))
 with open(os.path.join(src_a, 'src', 'new.c'), 'w') as f:
     f.write('int main(void) { return 0; }\n')
 check('sources digest changes with an added file', sy.sources_digest(src_a) != digest_before, True)
-path, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+path, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: rescanned when a source file is added', (reused, len(scan_calls()) - n_calls), (False, 1))
 check('scan: key follows the new tree', sy.read_json(os.path.join(scan_dir, 'a_1.key.json')),
       {'identify': None, 'sources': sy.sources_digest(src_a)})
-_, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+_, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: reused again after that', (reused, len(scan_calls()) - n_calls), (True, 1))
 with open(os.path.join(src_a, 'src', 'new.c'), 'a') as f:
     f.write('/* longer */\n')
-_, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+_, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: rescanned when a file changes size', (reused, len(scan_calls()) - n_calls), (False, 2))
 os.remove(os.path.join(src_a, 'src', 'new.c'))
-path, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+path, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: a removed file: the result is rebuilt from the per-file cache, nothing is scanned',
       (reused, len(scan_calls()) - n_calls, len(sy.read_json(path))), (False, 2, 4))
 os.rmdir(os.path.join(src_a, 'src'))
 check('sources digest: same tree, same digest', sy.sources_digest(src_a), digest_before)
-_, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+_, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: an empty directory is not a change', (reused, len(scan_calls()) - n_calls), (True, 2))
 os.remove(os.path.join(scan_dir, 'a_1.key.json'))
-_, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+_, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: a result without its key is not reused, but its files are', (reused, len(scan_calls()) - n_calls), (False, 2))
 
 # a file edited without changing its size is a change: its old result must not be reused
-sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 with open(os.path.join(src_a, 'm0.c')) as f:
     m0_before = f.read()
 with open(os.path.join(src_a, 'm0.c'), 'w') as f:
     f.write(m0_before.replace('pkg:github/o/a', 'pkg:github/o/z'))
-path, reused = sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+path, reused = scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 check('scan: a same-size edit is scanned again', (reused, sy.read_json(path)['m0.c'][0]['purl']), (False, ['pkg:github/o/z']))
 with open(os.path.join(src_a, 'm0.c'), 'w') as f:
     f.write(m0_before)
-sy.scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
+scan_recipe(cmd, src_a, scan_dir, 'a', '1', None)
 # a scan that fails: no result, nothing kept, the next run tries again
 src_f = os.path.join(src_root, 'tt')
 with open(os.path.join(src_f, 'FAIL'), 'w') as f:
     f.write('x')
-check('scan: scanoss-py fails -> no path, and a warning says why', stderr_of(sy.scan_recipe, cmd, src_f, scan_dir, 'tt', '1', None),
+check('scan: scanoss-py fails -> no path, and a warning says why', stderr_of(scan_recipe, cmd, src_f, scan_dir, 'tt', '1', None),
       ((None, False), 'warning: tt: scanoss-py exited with code 1\n'))
 check('scan: a failed scan leaves no result and no key',
       [n for n in os.listdir(scan_dir) if n in ('tt_1.json', 'tt_1.key.json')], [])
 os.remove(os.path.join(src_f, 'FAIL'))
 n_calls = len(scan_calls())
-path, reused = sy.scan_recipe(cmd, src_f, scan_dir, 'tt', '1', None)
+path, reused = scan_recipe(cmd, src_f, scan_dir, 'tt', '1', None)
 check('scan: retried after a failure', (path, reused, len(scan_calls()) - n_calls), (os.path.join(scan_dir, 'tt_1.json'), False, 1))
 with open(os.path.join(src_f, 'FAIL'), 'w') as f:
     f.write('x')
-check('scan: a failed rescan does not hand back the old result', stderr_of(sy.scan_recipe, cmd, src_f, scan_dir, 'tt', '1', None)[0], (None, False))
+check('scan: a failed rescan does not hand back the old result', stderr_of(scan_recipe, cmd, src_f, scan_dir, 'tt', '1', None)[0], (None, False))
 os.remove(os.path.join(src_f, 'FAIL'))
-check('scan: scanoss-py missing -> exit', exit_of(sy.scan_recipe, [os.path.join(e2e, 'no-such-scanoss-py')], src_f,
+check('scan: scanoss-py missing -> exit', exit_of(scan_recipe, [os.path.join(e2e, 'no-such-scanoss-py')], src_f,
                                                   os.path.join(e2e, 'scans-empty'), 'tt', '3'),
       f'{os.path.join(e2e, "no-such-scanoss-py")} is not installed or not in PATH (see --scanoss-py)')
 
@@ -1453,44 +1460,44 @@ pf_files = {'p-1/src/one.c': 'pkg:github/o/p 1', 'p-1/src/two.c': 'pkg:github/o/
             'p-1/logo.skip': 'binary', 'p-1/doc/copy.c': 'pkg:github/o/p 1'}
 pf = tree('p', pf_files)
 n_calls = len(scan_calls())
-path, _ = sy.scan_recipe(cmd, pf, pf_scans, 'p', '1')
+path, _ = scan_recipe(cmd, pf, pf_scans, 'p', '1')
 full = sy.read_json(path)
 check('file cache: first scan sends everything, at once', [c[3] for c in scan_calls()[n_calls:]], [sorted(pf_files)])
 check('file cache: result keyed by the path in the recipe, skipped files absent',
       sorted(full), ['p-1/README', 'p-1/doc/copy.c', 'p-1/src/one.c', 'p-1/src/two.c'])
 cache = sy.read_file_cache(sy.file_cache_path(pf_scans, None))
 check('file cache: results by MD5 (one per content), skipped files by MD5 and path',
-      (len(cache['scanned']), sorted(x.split(' ', 1)[1] for x in cache['skipped'])), (3, ['p-1/logo.skip']))
+      (len(cache.scanned), sorted(x.split(' ', 1)[1] for x in cache.skipped)), (3, ['p-1/logo.skip']))
 check('file cache: stored compressed, per context', sorted(os.listdir(os.path.join(pf_scans, 'file-cache'))), ['no-context.json.gz'])
 pf = tree('p', {**pf_files, 'p-1/src/two.c': 'pkg:github/o/q 2', 'p-1/src/new.c': 'pkg:github/o/p 9'})
 n_calls = len(scan_calls())
-path, reused = sy.scan_recipe(cmd, pf, pf_scans, 'p', '1')
+path, reused = scan_recipe(cmd, pf, pf_scans, 'p', '1')
 partial = sy.read_json(path)
 check('file cache: a changed and an added file are the only ones sent; the skipped file is not sent again',
       (reused, [c[:1] + c[3:] for c in scan_calls()[n_calls:]]), (False, [['files', ['p-1/src/new.c', 'p-1/src/two.c']]]))
 fresh = os.path.join(e2e, 'pf-scans-fresh')
-path_full, _ = sy.scan_recipe(cmd, pf, fresh, 'p', '1')
+path_full, _ = scan_recipe(cmd, pf, fresh, 'p', '1')
 check('file cache: merged result equals a full scan', partial, sy.read_json(path_full))
 check('file cache: same JSON shape as scanoss-py (path -> matches)', partial['p-1/src/two.c'],
       [{'id': 'file', 'purl': ['pkg:github/o/q'], 'version': '1', 'licenses': []}])
 pg = tree('g', {'g-2/elsewhere/same.c': 'pkg:github/o/p 1', 'g-2/same-skip.c': 'binary'})
 n_calls = len(scan_calls())
-path, _ = sy.scan_recipe(cmd, pg, pf_scans, 'g', '2')
+path, _ = scan_recipe(cmd, pg, pf_scans, 'g', '2')
 check('file cache: same content in another recipe and path is reused; skipped content at a new path is sent',
       ([c[3] for c in scan_calls()[n_calls:]], sorted(sy.read_json(path))), ([['g-2/same-skip.c']], ['g-2/elsewhere/same.c', 'g-2/same-skip.c']))
 n_calls = len(scan_calls())
-path, _ = sy.scan_recipe(cmd, pf, pf_scans, 'p', '1', 'pkg:github/o/p')
+path, _ = scan_recipe(cmd, pf, pf_scans, 'p', '1', 'pkg:github/o/p')
 check('file cache: another context scans every file again', ([c[1:2] + c[3:] for c in scan_calls()[n_calls:]], sorted(sy.read_json(path))),
       ([[{'components': [{'purl': 'pkg:github/o/p'}]}, sorted(f for f in sy.hash_files(pf))]], sorted(partial)))
 check('file cache: one file per context', sorted(os.listdir(os.path.join(pf_scans, 'file-cache'))), ['no-context.json.gz', 'pkg_github_o_p.json.gz'])
 pf = tree('p', {**pf_files, 'p-1/src/two.c': 'pkg:github/o/q 2', 'p-1/src/new.c': 'pkg:github/o/p 9', 'p-1/FAIL': 'x'})
 cache_before = sy.read_file_cache(sy.file_cache_path(pf_scans, None))
-check('file cache: a failed partial scan fails the recipe', stderr_of(sy.scan_recipe, cmd, pf, pf_scans, 'p', '1')[0], (None, False))
+check('file cache: a failed partial scan fails the recipe', stderr_of(scan_recipe, cmd, pf, pf_scans, 'p', '1')[0], (None, False))
 check('file cache: ... and leaves the cache as it was', sy.read_file_cache(sy.file_cache_path(pf_scans, None)), cache_before)
 with open(sy.file_cache_path(pf_scans, None), 'wb') as f:
     f.write(b'not gzip')
 check('file cache: unreadable -> empty, everything is scanned again', sy.read_file_cache(sy.file_cache_path(pf_scans, None)),
-      {'scanned': {}, 'skipped': set()})
+      sy.FileCache())
 check('hash files: relative paths with /, regular files only', sorted(sy.hash_files(tree('h', {'x/y.c': 'a', 'z': 'b'}))), ['x/y.c', 'z'])
 
 # the second scanner, scanoss-cli: its results are read in scanoss-py's shape
@@ -1537,28 +1544,29 @@ os.chmod(os.path.join(scan_bin, 'scanoss-cli'), 0o755)
 cli_cmd = [os.path.join(scan_bin, 'scanoss-cli')]
 pc = tree('pc', pf_files)
 n_calls = len(scan_calls())
-path, reused = sy.scan_recipe(cli_cmd, pc, pf_scans, 'pc', '1', 'pkg:github/o/p', scanner='scanoss-cli')
+path, reused = scan_recipe(cli_cmd, pc, pf_scans, 'pc', '1', 'pkg:github/o/p', scanner='scanoss-cli')
 check('scanoss-cli: identity as --identify, key not on the command line', [c[:3] for c in scan_calls()[n_calls:]],
       [['cli', {'components': [{'purl': 'pkg:github/o/p'}]}, False]])
-check('scanoss-cli: results read like scanoss-py', (dict(sy.read_scan(path)['components']), sy.read_scan(path)['files']),
+check('scanoss-cli: results read like scanoss-py', (dict(sy.read_scan(path).components), sy.read_scan(path).files),
       ({'pkg:github/o/p': 3}, 4))
 check('scanoss-cli: its own per-file cache and key',
       ('scanoss-cli-pkg_github_o_p.json.gz' in os.listdir(os.path.join(pf_scans, 'file-cache')),
        sy.read_json(os.path.join(pf_scans, 'pc_1.key.json'))['scanner']), (True, 'scanoss-cli'))
-check('scanoss-cli: reused on the next run', sy.scan_recipe(cli_cmd, pc, pf_scans, 'pc', '1', 'pkg:github/o/p', scanner='scanoss-cli')[1], True)
-check('scanoss-py after scanoss-cli: not taken from the other scanner', sy.scan_recipe(cmd, pc, pf_scans, 'pc', '1', 'pkg:github/o/p')[1], False)
+check('scanoss-cli: reused on the next run', scan_recipe(cli_cmd, pc, pf_scans, 'pc', '1', 'pkg:github/o/p', scanner='scanoss-cli')[1], True)
+check('scanoss-py after scanoss-cli: not taken from the other scanner', scan_recipe(cmd, pc, pf_scans, 'pc', '1', 'pkg:github/o/p')[1], False)
 
 # scan_recipes: every recipe with a directory; failures and missing directories are named
-recipes_s = {'R-a': {'spdx': {'name': 'a', 'versionInfo': '1'}}, 'R-tt': {'spdx': {'name': 'tt', 'versionInfo': '1'}},
-             'R-ww': {'spdx': {'name': 'ww', 'versionInfo': '3.1'}}, 'R-nodir': {'spdx': {'name': 'nodir', 'versionInfo': '1'}},
-             'R-c': {'spdx': {'name': 'c', 'versionInfo': '3'}}}
+recipes_s = {'R-a': sy.YoctoPackage(spdx={'name': 'a', 'versionInfo': '1'}), 'R-tt': sy.YoctoPackage(spdx={'name': 'tt', 'versionInfo': '1'}),
+             'R-ww': sy.YoctoPackage(spdx={'name': 'ww', 'versionInfo': '3.1'}), 'R-nodir': sy.YoctoPackage(spdx={'name': 'nodir', 'versionInfo': '1'}),
+             'R-c': sy.YoctoPackage(spdx={'name': 'c', 'versionInfo': '3'})}
 with open(os.path.join(src_root, 'recipe-ww-3.1', 'FAIL'), 'w') as f:
     f.write('x')
 scan_dir2 = os.path.join(e2e, 'scans2', 'nested')
 n_calls = len(scan_calls())
 (scans_s, failed_s, no_dir_s), err = stderr_of(
-    sy.scan_recipes, recipes_s, {'R-a': {'identity': cand('pkg:github/o/a', '1')}, 'R-tt': {'identity': None}}, src_root, scan_dir2, cmd)
-check('scan_recipes: scanned', {sid: r['files'] for sid, r in scans_s.items()}, {'R-a': 4, 'R-tt': 1})
+    sy.scan_recipes, sy.Scanner(cmd, scan_dir2), recipes_s, {'R-a': sy.Identification(identity=cand('pkg:github/o/a', '1')),
+                                                              'R-tt': sy.Identification(identity=None)}, src_root)
+check('scan_recipes: scanned', {sid: r.files for sid, r in scans_s.items()}, {'R-a': 4, 'R-tt': 1})
 check('scan_recipes: failed names', failed_s, ['ww'])
 check('scan_recipes: names with no directory', no_dir_s, ['c', 'nodir'])
 check('scan_recipes: identity passed as --identify, by recipe name order', [c[:2] for c in scan_calls()[n_calls:]],
@@ -1566,36 +1574,36 @@ check('scan_recipes: identity passed as --identify, by recipe name order', [c[:2
 check('scan_recipes: progress', ('Scanning the sources of 3 recipes' in err, 'scan failed, skipped' in err,
                                  '(2 scanned, 0 reused, 1 failed)' in err), (True, True, True))
 (scans_s, failed_s, no_dir_s), err = stderr_of(
-    sy.scan_recipes, recipes_s, {'R-a': {'identity': cand('pkg:github/o/a', '1')}}, src_root, scan_dir2, cmd)
+    sy.scan_recipes, sy.Scanner(cmd, scan_dir2), recipes_s, {'R-a': sy.Identification(identity=cand('pkg:github/o/a', '1'))}, src_root)
 check('scan_recipes: second run reuses, retries the failed one', (sorted(scans_s), failed_s, '(0 scanned, 2 reused, 1 failed)' in err),
       (['R-a', 'R-tt'], ['ww'], True))
 os.remove(os.path.join(src_root, 'recipe-ww-3.1', 'FAIL'))
 
 # confirmation of a doubtful candidate, and the check of an identification
-doubt = {'identity': None, 'level': None, 'cands': [cand('pkg:github/fork/a', '1'), cand('pkg:github/o/a', '1', 'name')]}
+doubt = sy.Identification(identity=None, level=None, cands=[cand('pkg:github/fork/a', '1'), cand('pkg:github/o/a', '1', 'name')])
 got = sy.confirm_by_scan(doubt, rec, 'a', '1')
-check('scan confirms a candidate', (got and got['purl'], doubt['level'], doubt['scan_share']), ('pkg:github/o/a', 'scan', (3, 4)))
-check('scan-confirmed resolution note', sy.resolution_note({**doubt, 'result': None, 'how': 'download URL', 'download': dl('https://h/a-1.tar.gz')})
+check('scan confirms a candidate', (got and got['purl'], doubt.level, doubt.scan_share), ('pkg:github/o/a', 'scan', (3, 4)))
+check('scan-confirmed resolution note', sy.resolution_note(replace(doubt, result=None, how='download URL', download=dl('https://h/a-1.tar.gz')))
       .endswith('; confirmed by the source scan: 3 of 4 files'), True)
-nodoubt = {'identity': None, 'level': None, 'cands': [cand('pkg:github/fork/a', '1')]}
-check('scan does not confirm a candidate it does not match', (sy.confirm_by_scan(nodoubt, rec, 'a', '1'), nodoubt['level']), (None, None))
+nodoubt = sy.Identification(identity=None, level=None, cands=[cand('pkg:github/fork/a', '1')])
+check('scan does not confirm a candidate it does not match', (sy.confirm_by_scan(nodoubt, rec, 'a', '1'), nodoubt.level), (None, None))
 weak = scan_of([(f'w{i}.c', match(m_)) for i, m_ in enumerate(['pkg:github/o/a'] + ['pkg:github/x/other'] * 2)])
-check('scan below half does not confirm', sy.confirm_by_scan({'identity': None, 'cands': [cand('pkg:github/o/a', '1')]}, weak, 'a', '1'), None)
+check('scan below half does not confirm', sy.confirm_by_scan(sy.Identification(identity=None, cands=[cand('pkg:github/o/a', '1')]), weak, 'a', '1'), None)
 pk = {'name': 'a'}
-check('identity supported: not flagged', sy.check_identity_scan(pk, {'identity': cand('pkg:github/o/a', '1'), 'level': 'file'}, rec, 'T'), False)
+check('identity supported: not flagged', sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:github/o/a', '1'), level='file'), rec, 'T'), False)
 check('identity not supported, but too few files to say: not flagged',
-      sy.check_identity_scan(pk, {'identity': cand('pkg:github/o/a', '1'), 'level': 'file'}, weak, 'T'), False)
+      sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:github/o/a', '1'), level='file'), weak, 'T'), False)
 plural = scan_of([(f'p{i}.c', match(m_)) for i, m_ in enumerate(['pkg:github/o/a'] * 5 + ['pkg:github/x/other'] * 3 + ['pkg:github/y/z'] * 3)])
 check('identity below half but with more files than any other component: not flagged',
-      sy.check_identity_scan(pk, {'identity': cand('pkg:github/o/a', '1'), 'level': 'file'}, plural, 'T'), False)
+      sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:github/o/a', '1'), level='file'), plural, 'T'), False)
 copy = scan_of([(f'c{i}.c', match(m_)) for i, m_ in enumerate(['pkg:gitlab/o/a'] * 4 + ['pkg:github/mirror/a'] * 8)])
 check('the same project under another owner or host is not a doubt',
-      sy.check_identity_scan(pk, {'identity': cand('pkg:gitlab/o/a', '1'), 'level': 'file'}, copy, 'T'), False)
+      sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:gitlab/o/a', '1'), level='file'), copy, 'T'), False)
 copies = scan_of([(f'k{i}.c', match(m_)) for i, m_ in enumerate(['pkg:gitlab/o/a'] * 3 + ['pkg:github/m/a'] * 6 + ['pkg:github/f/a-fork'] * 5)])
 check('copies under the same name count for the project (9 of 14), whatever a renamed fork has',
-      sy.check_identity_scan(pk, {'identity': cand('pkg:gitlab/o/a', '1'), 'level': 'file'}, copies, 'T'), False)
+      sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:gitlab/o/a', '1'), level='file'), copies, 'T'), False)
 weak = scan_of([(f'w{i}.c', match(m_)) for i, m_ in enumerate(['pkg:github/o/a'] * 4 + ['pkg:github/x/other'] * 8)])
-check('identity not supported: flagged', sy.check_identity_scan(pk, {'identity': cand('pkg:github/o/a', '1'), 'level': 'file'}, weak, 'T'), True)
+check('identity not supported: flagged', sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:github/o/a', '1'), level='file'), weak, 'T'), True)
 check('flag annotation', pk['annotations'][0]['comment'].startswith('Check the identification: the source scan (told the recipe is pkg:github/o/a) matched it in only 4 of 12 files'), True)
 check('flag annotation lists the components, most files first', pk['annotations'][0]['comment'].endswith(
     '; top components: pkg:github/x/other (8 files), pkg:github/o/a (4 files)'), True)
@@ -1606,11 +1614,11 @@ def many(purl, k, prefix='r-1/src'):
 
 
 uuid_scan = scan_of(many('pkg:github/karelzak/util-linux', 18) + many('pkg:deb/debian/ghc-cvs', 2))
-info_u = {'identity': None, 'level': None, 'cands': [dict(cand('pkg:github/fork/other', '1'), name_match=False)]}
+info_u = sy.Identification(identity=None, level=None, cands=[dict(cand('pkg:github/fork/other', '1'), name_match=False)])
 got = sy.confirm_by_scan(info_u, uuid_scan, 'util-linux-libuuid', '2.39.3')
-check('not proposed: accepted, with the recipe version', (got, info_u['level'], info_u['scan_share']),
+check('not proposed: accepted, with the recipe version', (got, info_u.level, info_u.scan_share),
       ({'purl': 'pkg:github/karelzak/util-linux', 'version': '2.39.3', 'matched_by': 'scan'}, 'scan', (18, 20)))
-note_u = sy.resolution_note({**info_u, 'result': None, 'how': 'MD5 of x', 'download': dl('https://h/util-linux-2.39.3.tar.xz')})
+note_u = sy.resolution_note(replace(info_u, result=None, how='MD5 of x', download=dl('https://h/util-linux-2.39.3.tar.xz')))
 check('not proposed: the identification note says so', note_u,
       'Identified by SCANOSS as pkg:github/karelzak/util-linux@2.39.3: the source scan matched it in most files (the source file '
       'and URL alone did not identify it) (source util-linux-2.39.3.tar.xz, MD5 of x); other candidates (1 in total): '
@@ -1619,8 +1627,8 @@ check('not proposed: the identification note says so', note_u,
 
 
 def not_proposed(records, name='r', version='1'):
-    info_ = {'identity': None, 'level': None, 'cands': []}
-    return sy.confirm_by_scan(info_, scan_of(records), name, version), info_['level']
+    info_ = sy.Identification(identity=None, level=None, cands=[])
+    return sy.confirm_by_scan(info_, scan_of(records), name, version), info_.level
 
 
 check('not proposed: named exactly as the recipe, half of the files is enough; named like it, 70% is needed',
@@ -1631,11 +1639,11 @@ check('not proposed: named exactly as the recipe, half of the files is enough; n
 check('not proposed: copies under the same name count together (4 + 3 of 12); named by the copy with most files',
       not_proposed(many('pkg:github/m/icu', 4) + many('pkg:github/u/icu', 3, 'r-1/lib') + many('pkg:github/x/other', 5), 'icu'),
       ({'purl': 'pkg:github/m/icu', 'version': '1', 'matched_by': 'scan'}, 'scan'))
-info_c = {'identity': None, 'level': None, 'cands': [cand('pkg:github/u/icu', '1', 'url_rule')]}
+info_c = sy.Identification(identity=None, level=None, cands=[cand('pkg:github/u/icu', '1', 'url_rule')])
 check('a resolve candidate the URL names, among the copies, names the project',
       (sy.confirm_by_scan(info_c, scan_of(many('pkg:github/m/icu', 5) + many('pkg:github/u/icu', 2, 'r-1/lib') + many('pkg:github/x/other', 5)), 'icu', '1')
        or {}).get('purl'), 'pkg:github/u/icu')
-info_h = {'identity': None, 'level': None, 'cands': [cand('pkg:github/mirror/icu', '1', 'md5')]}
+info_h = sy.Identification(identity=None, level=None, cands=[cand('pkg:github/mirror/icu', '1', 'md5')])
 check('a candidate found by the hash alone does not name the project: the copy with most files does',
       (sy.confirm_by_scan(info_h, scan_of(many('pkg:github/u/icu', 5) + many('pkg:github/mirror/icu', 2, 'r-1/lib') + many('pkg:github/x/other', 5)), 'icu', '1')
        or {}).get('purl'), 'pkg:github/u/icu')
@@ -1657,7 +1665,7 @@ check('not proposed: share below the threshold stays out',
 check('not proposed: share counted without vendored files',
       not_proposed(many('pkg:github/eggert/tz', 10) + many('pkg:github/v/v', 30, 'r-1/vendor'), 'tzdata')[1], 'scan')
 check('proposed candidate: half of the files is enough, any number of files',
-      sy.confirm_by_scan({'identity': None, 'cands': [cand('pkg:github/o/r', '1')]}, scan_of(many('pkg:github/o/r', 2) + many('pkg:github/z/z', 2)),
+      sy.confirm_by_scan(sy.Identification(identity=None, cands=[cand('pkg:github/o/r', '1')]), scan_of(many('pkg:github/o/r', 2) + many('pkg:github/z/z', 2)),
                          'r', '1')['purl'], 'pkg:github/o/r')
 check('same name', [sy.same_name(p_, n_) for p_, n_ in (('pkg:github/eggert/tz', 'tzdata'), ('pkg:github/karelzak/util-linux', 'util-linux-libuuid'),
                                                        ('pkg:pypi/cffi', 'python3-cffi'), ('pkg:github/o/radio-utils', 'fwconf'),
@@ -1677,11 +1685,11 @@ check('vendored paths', [sy.is_vendored(x) for x in ('c-1/cargo_home/bitbake/lib
 crypto = scan_of([(f'cryptography-42/src/f{i}.py', match('pkg:github/pyca/cryptography')) for i in range(3)]
                  + [('cryptography-42/src/x.py', match('pkg:github/other/x'))]
                  + [(f'cargo_home/bitbake/libc-0.2/f{i}.rs', match('pkg:github/rust-lang/libc')) for i in range(20)])
-check('read_scan: own files and components', (crypto['files'], crypto['own_files'], dict(crypto['own_components'])),
+check('read_scan: own files and components', (crypto.files, crypto.own_files, dict(crypto.own_components)),
       (24, 4, {'pkg:github/pyca/cryptography': 3, 'pkg:github/other/x': 1}))
 check('component share: vendored files left out', sy.component_share(crypto, 'pkg:github/pyca/cryptography'), (3, 4))
 pk = {'name': 'c'}
-ident_c = {'identity': cand('pkg:github/pyca/cryptography', '42'), 'level': 'file'}
+ident_c = sy.Identification(identity=cand('pkg:github/pyca/cryptography', '42'), level='file')
 check('identity check: vendored crates do not make it doubtful', (sy.check_identity_scan(pk, ident_c, crypto, 'T'), pk), (False, {'name': 'c'}))
 check('vendored files still count as code from other components', sy.other_components(crypto, ['c', 'cryptography']),
       [('pkg:github/rust-lang/libc', 20), ('pkg:github/other/x', 1)])
@@ -1693,13 +1701,13 @@ own_external = scan_of([(f'ossl-3/external/perl/f{i}.pm', match('pkg:github/open
                        + [(f'ossl-3/crypto/g{i}.c', match('pkg:github/fork/ossl')) for i in range(3)])
 check('own code in a directory named external: counted when that gives a higher share',
       (sy.component_share(own_external, 'pkg:github/openssl/openssl'),
-       sy.check_identity_scan(pk, {'identity': cand('pkg:github/openssl/openssl', '3'), 'level': 'file'}, own_external, 'T')),
+       sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:github/openssl/openssl', '3'), level='file'), own_external, 'T')),
       ((8, 11), False))
 doubtful = scan_of([(f'd-1/a{i}.c', match('pkg:github/o/d')) for i in range(4)] + [(f'd-1/b{i}.c', match('pkg:github/x/y')) for i in range(8)]
                    + [('d-1/vendor/v.c', match('pkg:github/x/y'))])
 pk = {'name': 'd'}
 check('flag with vendored files says how many were left out',
-      (sy.check_identity_scan(pk, {'identity': cand('pkg:github/o/d', '1'), 'level': 'file'}, doubtful, 'T'), pk['annotations'][0]['comment']),
+      (sy.check_identity_scan(pk, sy.Identification(identity=cand('pkg:github/o/d', '1'), level='file'), doubtful, 'T'), pk['annotations'][0]['comment']),
       (True, 'Check the identification: the source scan (told the recipe is pkg:github/o/d) matched it in only 4 of 12 files '
              '(1 files under vendored-dependency directories left out); top components: pkg:github/x/y (8 files), pkg:github/o/d (4 files)'))
 
@@ -1824,15 +1832,15 @@ k_docs = (kernel_docs('linux-imx', ['kernel-6.6.23-imx-g1', 'kernel-module-dummy
           + kernel_docs('mod-example', ['kernel-module-example-6.6.23-imx-g1'])
           + kernel_docs('linux-yocto', ['kernel-image-zimage-6.6.23'])
           + kernel_docs('kernel-module-recipe', ['kernel-module-x-1']))
-k_image = {'installed': [], 'packages': {}, 'pkg_recipe': {}}
+k_image = sy.Image(installed=[], packages={}, pkg_recipe={})
 for d_ in k_docs:
     for p_ in d_['packages']:
-        k_image['packages'][p_['SPDXID']] = {'spdx': p_}
+        k_image.packages[p_['SPDXID']] = sy.YoctoPackage(spdx=p_)
     for r_ in d_['relationships']:
-        k_image['pkg_recipe'][r_['spdxElementId']] = sy.local_id(r_['relatedSpdxElement'])
+        k_image.pkg_recipe[r_['spdxElementId']] = sy.local_id(r_['relatedSpdxElement'])
 check('kernel recipes: by the packages they produce; two kernels; not module recipes', sorted(sy.kernel_recipes(k_image)),
       ['SPDXRef-Recipe-linux-imx', 'SPDXRef-Recipe-linux-yocto'])
-check('kernel recipes: none in an image without a kernel', sy.kernel_recipes({'packages': {}, 'pkg_recipe': {}}), set())
+check('kernel recipes: none in an image without a kernel', sy.kernel_recipes(sy.Image(packages={}, pkg_recipe={})), set())
 check('kernel package names', [bool(sy.KERNEL_PACKAGE.match(n_)) for n_ in (
     'kernel-6.6.23-imx-g1', 'kernel-image-zimage-6.6', 'kernel-image', 'kernel-base', 'kernel-modules', 'kernel-vmlinux',
     'kernel-module-example-6.6', 'kernel-devsrc', 'kernel-modules-extra', 'linux-firmware', 'mykernel-6')],
@@ -1888,22 +1896,22 @@ def honister_docs(location):
 
 
 h_img = sy.read_yocto(honister_docs('https://github.com/o/foo/archive/v1.0.tar.gz;downloadfilename=foo-1.0.tar.gz'))
-h_rec = h_img['packages']['SPDXRef-Recipe-foo']
-check('honister: the recipe location becomes its download', [d['downloadLocation'] for d in h_rec['downloads']],
+h_rec = h_img.packages['SPDXRef-Recipe-foo']
+check('honister: the recipe location becomes its download', [d['downloadLocation'] for d in h_rec.downloads],
       ['https://github.com/o/foo/archive/v1.0.tar.gz;downloadfilename=foo-1.0.tar.gz'])
 check('honister: main download', sy.main_download(h_rec), 0)
-check('honister: file looked up by downloadfilename', sy.source_filename(h_rec['downloads'][0]['downloadLocation']), 'foo-1.0.tar.gz')
+check('honister: file looked up by downloadfilename', sy.source_filename(h_rec.downloads[0]['downloadLocation']), 'foo-1.0.tar.gz')
 h_sources, _ = sy.resolve_requests({'SPDXRef-Recipe-foo': h_rec})
 check('honister: URL sent without params', h_sources,
       [{'id': 's1', 'url': 'https://github.com/o/foo/archive/v1.0.tar.gz', 'name': 'foo', 'version': '1.0'}])
 check('honister: SBOM location without params', sy.out_package(h_rec, {})['downloadLocation'],
       'https://github.com/o/foo/archive/v1.0.tar.gz')
-h_git = sy.read_yocto(honister_docs('git://github.com/o/foo.git;protocol=https;branch=main'))['packages']['SPDXRef-Recipe-foo']
+h_git = sy.read_yocto(honister_docs('git://github.com/o/foo.git;protocol=https;branch=main')).packages['SPDXRef-Recipe-foo']
 check('honister git: URL sent', sy.resolve_requests({'r': h_git})[0][0]['url'], 'git://github.com/o/foo.git')
 check('honister git: generic PURL', sy.sbom_purl(h_git), 'pkg:generic/foo@1.0?vcs_url=git://github.com/o/foo.git')
-h_none = sy.read_yocto(honister_docs('NOASSERTION'))['packages']['SPDXRef-Recipe-foo']
-check('honister: NOASSERTION is no download', h_none['downloads'], [])
-h_cred = sy.read_yocto(honister_docs('https://u:tok@internal.example/foo-1.0.tar.gz;name=a'))['packages']['SPDXRef-Recipe-foo']
+h_none = sy.read_yocto(honister_docs('NOASSERTION')).packages['SPDXRef-Recipe-foo']
+check('honister: NOASSERTION is no download', h_none.downloads, [])
+h_cred = sy.read_yocto(honister_docs('https://u:tok@internal.example/foo-1.0.tar.gz;name=a')).packages['SPDXRef-Recipe-foo']
 check('honister: credentials are neither sent nor written',
       (sy.resolve_requests({'r': h_cred})[0], sy.out_package(h_cred, {})['downloadLocation']), ([], 'NOASSERTION'))
 check('clean_location', [sy.clean_location(x) for x in ('', None, 'NOASSERTION', 'git+https://h/r.git@abc', 'http://h/a.tgz;name=x')],
@@ -1912,8 +1920,8 @@ check('clean_location', [sy.clean_location(x) for x in ('', None, 'NOASSERTION',
 # ---------------------------------------------------------------- other components inside a recipe
 from collections import Counter  # noqa: E402
 
-oc_rec = {'files': 10, 'components': Counter({'pkg:github/o/foo': 6, 'pkg:sourceforge/mirror/foo': 1,
-                                              'pkg:github/libevent/libevent': 2, 'pkg:npm/jquery': 1})}
+oc_rec = sy.Scan(files=10, components=Counter({'pkg:github/o/foo': 6, 'pkg:sourceforge/mirror/foo': 1,
+                                              'pkg:github/libevent/libevent': 2, 'pkg:npm/jquery': 1}))
 check('other components: the recipe and its namesakes are left out', sy.other_components(oc_rec, ['foo', 'foo']),
       [('pkg:github/libevent/libevent', 2), ('pkg:npm/jquery', 1)])
 oc_pkg = {'name': 'foo'}
@@ -1931,8 +1939,8 @@ check('other components: not identified says so',
           'pkg:github/o/foo (6 files), pkg:github/libevent/libevent (2 files)'), True)
 oc_pkg3 = {'name': 'foo'}
 check('other components: none, no annotation',
-      (sy.note_other_components(oc_pkg3, {'files': 3, 'components': Counter({'pkg:github/o/foo': 3})}, None, 'T'), oc_pkg3), (0, {'name': 'foo'}))
-oc_many = {'files': 40, 'components': Counter({f'pkg:github/x/c{i:02d}': 1 for i in range(30)})}
+      (sy.note_other_components(oc_pkg3, sy.Scan(files=3, components=Counter({'pkg:github/o/foo': 3})), None, 'T'), oc_pkg3), (0, {'name': 'foo'}))
+oc_many = sy.Scan(files=40, components=Counter({f'pkg:github/x/c{i:02d}': 1 for i in range(30)}))
 oc_pkg4 = {'name': 'foo'}
 sy.note_other_components(oc_pkg4, oc_many, {'purl': 'pkg:github/o/foo'}, 'T')
 check('other components: long lists are cut', ('pkg:github/x/c24 (1 files), and 5 more.' in oc_pkg4['annotations'][0]['comment'],
@@ -1968,17 +1976,17 @@ if shutil_which('zstd'):
     check('archive: removed after use, nothing written outside', (os.listdir(arc_tmp), os.path.exists(os.path.join(e2e, 'escape.txt'))),
           ([], False))
     calls_before = len(scan_calls())
-    path, reused = sy.scan_recipe(cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)
+    path, reused = scan_recipe(cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)
     check('archive: scanned from the extracted copy, which is then removed',
           (reused, len(json.load(open(path))), os.listdir(arc_tmp)), (False, 4, []))
-    path, reused = sy.scan_recipe(cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)
+    path, reused = scan_recipe(cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)
     check('archive: reused without extracting again', (reused, len(scan_calls()) - calls_before), (True, 1))
     make_archive('arc', [('pkg-1/a.c', b'int a2;\n'), ('m0.c', b'pkg:github/o/arc 0')])
-    path, reused = sy.scan_recipe(cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)
+    path, reused = scan_recipe(cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)
     check('archive: a changed archive is scanned again', (reused, len(json.load(open(path)))), (False, 2))
     with open(arc, 'wb') as f:
         f.write(b'not zstd')
-    check('archive: a broken archive is a failed scan, not a crash', stderr_of(sy.scan_recipe, cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)[0], (None, False))
+    check('archive: a broken archive is a failed scan, not a crash', stderr_of(scan_recipe, cmd, arc, arc_scans, 'arc', '1', tmp_dir=arc_tmp)[0], (None, False))
 
 # the image archive through Yocto's symlink (<image>.rootfs.spdx.tar.zst -> the dated file)
 import shutil  # noqa: E402
@@ -1992,6 +2000,25 @@ if shutil.which('zstd'):
         subprocess.run(['zstd', '-q', os.path.join(tmp_link, 'x.tar'), '-o', os.path.join(tmp_link, 'img-2026.spdx.tar.zst')], check=True)
         os.symlink('img-2026.spdx.tar.zst', os.path.join(tmp_link, 'img.spdx.tar.zst'))
         check('archive read through a symlink', list(sy.load_documents(os.path.join(tmp_link, 'img.spdx.tar.zst'))), [{'name': 'doc'}])
+
+# ---------------------------------------------------------------- errors: raised inside, turned into an exit only by cli.py
+check('Api: the key is not in its repr', repr(sy.Api('https://h', 'SECRET')), "Api(url='https://h')")
+stops = []
+for m in MODULES:
+    with open(m.__file__, encoding='utf-8') as f:
+        if 'sys.exit' in f.read():
+            stops.append(m.__name__)
+check('only cli.py ends the program', stops, ['scanoss_yocto.cli'])
+with tempfile.TemporaryDirectory() as tmp_copy:
+    shutil.copytree(os.path.join(os.path.dirname(SCRIPT), 'scanoss_yocto'), os.path.join(tmp_copy, 'scanoss_yocto'),
+                    ignore=shutil.ignore_patterns('spdx-licenses.json', '__pycache__'))
+    shutil.copy(SCRIPT, tmp_copy)
+    p = subprocess.run([sys.executable, os.path.join(tmp_copy, 'scanoss-yocto.py'), '--help'], capture_output=True, text=True)
+    check('no license list: --help still works', (p.returncode, p.stderr), (0, ''))
+    p = subprocess.run([sys.executable, os.path.join(tmp_copy, 'scanoss-yocto.py'), spdx_dir, '--api-url', CLOSED],
+                       capture_output=True, text=True, env={**os.environ, 'SCANOSS_API_KEY': 'K'}, cwd=tmp_copy)
+    check('no license list: the run stops with a message, not a traceback',
+          (p.returncode, 'spdx-licenses.json is missing (it is the SPDX license list)' in p.stderr, 'Traceback' in p.stderr), (1, True, False))
 
 if failures:
     print('\n'.join(failures))

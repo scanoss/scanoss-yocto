@@ -1,11 +1,15 @@
 """Licenses SCANOSS detected in the license files at a release's root. Annotations only."""
 
+from __future__ import annotations
+
 import re
 from collections import defaultdict
+from typing import Iterable, Mapping
 
-from .api import fetch_evidence
+from .api import Api, fetch_evidence
 from .copyleft import uncovered_copyleft
 from .expressions import NO_LICENSE, families, license_ids_of
+from .model import Detected, Identification, Json, LicenseFile, SbomPackages
 from .purl import part_of
 from .sbom import annotate
 
@@ -17,9 +21,9 @@ ROOT_NOTICE_FILE = re.compile(r'notice', re.IGNORECASE)
 NOT_OWN_LICENSE_MARKERS = ('THIRD', 'TOOL', 'VENDOR', 'BUNDLE', 'DEPEND', 'EXTERNAL', 'TEST')
 
 
-def root_license_files(item):
-    """The license and notice files at the root of a release, from one /v3/license/evidence answer:
-    [(file, 'license file' | 'notice file', {license: [detectors]})]. A file is at the root at
+def root_license_files(item: Json | None) -> list[LicenseFile]:
+    """The license and notice files at the root of a release, from one /v3/license/evidence answer.
+    A file is at the root at
     depth 0, or at depth 1 inside the directory that holds every file (zlib-1.3.1/LICENSE). Files
     named as tooling or third-party (NOT_OWN_LICENSE_MARKERS) are left out. Each license is listed
     once, with every detector that found it."""
@@ -41,40 +45,42 @@ def root_license_files(item):
             kind = 'notice file'
         else:
             continue
-        detectors = defaultdict(set)
+        detectors: defaultdict[str, set[str]] = defaultdict(set)
         for d in f.get('detections') or []:
             if isinstance(d, dict) and d.get('license_id'):
                 detectors[d['license_id']].add(d.get('detector') or 'unknown')
         if detectors:
-            found.append((f['file'], kind, {lic: sorted(ds) for lic, ds in sorted(detectors.items())}))
+            licenses = {lic: sorted(names) for lic, names in sorted(detectors.items())}
+            found.append(LicenseFile(f['file'], kind, licenses))
     return sorted(found)
 
 
-def major_version(version):
+def major_version(version: str | None) -> int | None:
     """The major number of a dotted version ('4.14.2' -> 4, 'v2.3' -> 2), or None for a label that
     is not one (a commit, a branch, a patch name)."""
     m = re.fullmatch(r'v?(\d+)\.\d+(?:[.+~-][\w.+~-]*)?', version or '')
     return int(m.group(1)) if m else None
 
 
-def closest_version_usable(asked, answered):
+def closest_version_usable(asked: str, answered: str) -> bool:
     """True when the evidence of another version can stand for the recipe's: both are versions and
     share the major number. Across a major version a project may have changed its license."""
     major = major_version(asked)
     return major is not None and major == major_version(answered)
 
 
-def apply_evidence(out, idents, api_url, api_key, now):
+def apply_evidence(
+    out: SbomPackages, idents: Mapping[str, Identification], api: Api, now: str
+) -> dict[str, Detected]:
     """Annotate each identified recipe with the licenses SCANOSS detected in the license files at
     the root of its release: what the project itself says, as evidence. Never written to
     licenseDeclared or licenseConcluded. Asked for the identity in the recipe's version; when
     SCANOSS has only another version of the same major number, that version's files are used and
-    the annotation names it. Returns {recipe SPDXID: (root_license_files, version or None)} for the
-    recipes with any; the version is set when it is not the recipe's."""
-    wanted = {sid: (info['identity']['purl'], info['identity']['version']) for sid, info in idents.items()
-              if info.get('identity') and info['identity'].get('version')}  # fmt: skip
-    answers = fetch_evidence(list(wanted.values()), api_url, api_key) if wanted else {}
-    found = {}
+    the annotation names it. Returns what was detected, by recipe SPDXID."""
+    wanted = {sid: (info.identity['purl'], info.identity['version']) for sid, info in idents.items()
+              if info.identity and info.identity.get('version')}  # fmt: skip
+    answers = fetch_evidence(wanted.values(), api) if wanted else {}
+    found: dict[str, Detected] = {}
     for sid, (purl, version) in sorted(wanted.items()):
         item = answers.get((purl, version))
         answered = (item or {}).get('version') or ''
@@ -89,11 +95,11 @@ def apply_evidence(out, idents, api_url, api_key, now):
             listed = ', '.join(f'{lic} ({", ".join(detectors)})' for lic, detectors in licenses.items())
             annotate(out[sid], f'Detected by SCANOSS in the root {kind} {file}{whole}{of}: {listed}', now)
         if files and not project:  # a project's license files do not speak for one of its parts
-            found[sid] = (files, other)
+            found[sid] = Detected(files, other)
     return found
 
 
-def detected_differs(declared, files):
+def detected_differs(declared: str, files: Iterable[LicenseFile]) -> str | None:
     """The copyleft licenses the license files at a recipe's root add to its declared license, as
     'license in file' text, or None. A license is listed when it is an uncovered copyleft
     (uncovered_copyleft(): GPL-3.0 in a GPL-2.0-only recipe, GPL in an LGPL one, MPL in an ISC one)
@@ -106,7 +112,7 @@ def detected_differs(declared, files):
     for file, kind, licenses in files:
         if kind != 'license file':
             continue
-        detectors = defaultdict(set)  # family -> detectors that found it in this file
+        detectors: defaultdict[str, set[str]] = defaultdict(set)  # family -> detectors that found it in this file
         for lic, found_by in licenses.items():
             for f in families(lic):
                 detectors[f].update(found_by)

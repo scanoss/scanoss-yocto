@@ -1,22 +1,41 @@
 """Scanning recipes' sources with scanoss-py or scanoss-cli."""
 
+from __future__ import annotations
+
 import contextlib
 import hashlib
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import time
+from dataclasses import dataclass
+from typing import Iterable, Iterator, Mapping
 
+from .errors import ScanossYoctoError
+from .model import Identification, Json, Scan, YoctoPackage
 from .scan_cache import file_cache_path, read_file_cache, write_file_cache
 from .scan_results import read_scan
 from .util import elapsed, file_hashes, read_json, say, warn, write_json
 
 
-def recipe_sources(sources_dir, name, version):
+@dataclass(frozen=True)
+class Scanner:
+    """How to scan, and where results are kept."""
+
+    command: list[str]  # how to run it, e.g. ['uvx', '--from', 'scanoss', 'scanoss-py']
+    scan_dir: str  # results are kept and reused here
+    tmp_dir: str | None = None  # where sources are extracted; None: the system's temporary directory
+    name: str = 'scanoss-py'  # or 'scanoss-cli'
+
+    @property
+    def is_cli(self) -> bool:
+        return self.name == 'scanoss-cli'
+
+
+def recipe_sources(sources_dir: str, name: str, version: str) -> str | None:
     """Where a recipe's sources are under --sources, or None. Either a directory (<name>,
     <name>-<version>, <name>_<version>, each also with Yocto's 'recipe-' prefix, or the only
     directory named <name> plus some version), or the archive Yocto writes: recipe-<name>.tar.zst."""
@@ -35,7 +54,7 @@ def recipe_sources(sources_dir, name, version):
     return os.path.join(sources_dir, found[0]) if len(found) == 1 else None
 
 
-def sources_digest(source):
+def sources_digest(source: str) -> str:
     """A fingerprint of a recipe's sources, to notice when they change: the archive's SHA256, or
     the path and MD5 of every file of a directory."""
     if os.path.isfile(source):
@@ -45,7 +64,7 @@ def sources_digest(source):
 
 
 @contextlib.contextmanager
-def unpacked(source, tmp_dir=None):
+def unpacked(source: str, tmp_dir: str | None = None) -> Iterator[str]:
     """The directory to scan: the source directory itself, or a Yocto source archive extracted
     into a temporary directory that is removed afterwards (one recipe on disk at a time)."""
     if os.path.isdir(source):
@@ -59,10 +78,11 @@ def unpacked(source, tmp_dir=None):
                     target = os.path.normpath(os.path.join(work_dir, member.name))
                     # Regular files only, and only inside work_dir. Yocto's archives also hold hard links
                     # that point outside the archive; their content is in it under another name.
-                    if member.isfile() and target.startswith(work_dir + os.sep):
+                    content = tar.extractfile(member) if member.isfile() else None
+                    if content and target.startswith(work_dir + os.sep):
                         os.makedirs(os.path.dirname(target), exist_ok=True)
                         with open(target, 'wb') as f:
-                            shutil.copyfileobj(tar.extractfile(member), f)
+                            shutil.copyfileobj(content, f)
         if zstd.returncode:
             raise OSError(f'zstd failed on {source}')
         yield work_dir
@@ -70,7 +90,7 @@ def unpacked(source, tmp_dir=None):
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def hash_files(directory):
+def hash_files(directory: str) -> dict[str, str]:
     """{relative path ('/' separated): MD5} of every regular file under a directory."""
     files = {}
     for root, dirs, names in os.walk(directory):
@@ -82,14 +102,16 @@ def hash_files(directory):
     return files
 
 
-def scan_files(command, src_dir, todo, identify_purl, tmp_dir=None, all_files=False, scanner='scanoss-py'):
+def scan_files(
+    scanner: Scanner, src_dir: str, todo: list[str], identify_purl: str | None, all_files: bool = False
+) -> Json:
     """Scan some files of src_dir: the directory itself when it is all of them, else a copy of just
     those files, at the same relative paths, in a temporary directory. The identified component is
     given as scanoss-py settings (bom.include) or as a scanoss-cli --identify list.
     Returns {relative path: matches}, keyed like the paths in todo (both scanners name each file by
     its path relative to the directory scanned). Raises CalledProcessError when the scanner fails
     and ValueError when it writes no results file."""
-    work_dir = os.path.abspath(tempfile.mkdtemp(prefix='scanoss-yocto-files-', dir=tmp_dir))
+    work_dir = os.path.abspath(tempfile.mkdtemp(prefix='scanoss-yocto-files-', dir=scanner.tmp_dir))
     try:
         scan_root = os.path.abspath(src_dir)
         if not all_files:
@@ -99,13 +121,13 @@ def scan_files(command, src_dir, todo, identify_purl, tmp_dir=None, all_files=Fa
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.copyfile(os.path.join(src_dir, *rel.split('/')), target)
         output, context, wfp = (os.path.join(work_dir, n) for n in ('results.json', 'context.json', 'files.wfp'))
-        if scanner == 'scanoss-cli':
-            cmd = [*command, 'scan', scan_root, '-o', output, '--include', 'licenses', '--save-wfp', wfp]
+        if scanner.is_cli:
+            cmd = [*scanner.command, 'scan', scan_root, '-o', output, '--include', 'licenses', '--save-wfp', wfp]
             if identify_purl:
                 write_json(context, {'components': [{'purl': identify_purl}]})
                 cmd += ['--identify', context]
         else:
-            cmd = [*command, 'scan', '--quiet', scan_root, '-o', output]
+            cmd = [*scanner.command, 'scan', '--quiet', scan_root, '-o', output]
             if identify_purl:
                 write_json(context, {'bom': {'include': [{'purl': identify_purl}]}})
                 cmd += ['--settings', context]
@@ -116,21 +138,21 @@ def scan_files(command, src_dir, todo, identify_purl, tmp_dir=None, all_files=Fa
         # scanoss-cli has no --quiet: its progress lines on stderr are not shown. The scanner runs in
         # the work directory, removed afterwards: files it leaves (bad_request-*.txt) go with it.
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, cwd=work_dir,
-                       stderr=subprocess.DEVNULL if scanner == 'scanoss-cli' else None)  # fmt: skip
+                       stderr=subprocess.DEVNULL if scanner.is_cli else None)  # fmt: skip
         results = read_json(output)
         if not isinstance(results, dict):
-            raise ValueError(f'{scanner} wrote no results for {src_dir}')
-        return cli_results(results, wfp_paths(wfp)) if scanner == 'scanoss-cli' else results
+            raise ValueError(f'{scanner.name} wrote no results for {src_dir}')
+        return cli_results(results, wfp_paths(wfp)) if scanner.is_cli else results
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def cli_results(results, scanned):
+def cli_results(results: Json, scanned: Iterable[str]) -> Json:
     """A scanoss-cli results file in scanoss-py's shape, so both are read alike: {path: [match]}
     for every file it fingerprinted (scanned), with the best match of each file (the lowest
     match_index: the batch scanner's first choice), or {'id': 'none'} when nothing matched.
     The component's licenses are those it declares."""
-    best = {}
+    best: dict[str, tuple[int, list[Json]]] = {}
     for c in results.get('components') or []:
         if not isinstance(c, dict) or not c.get('purl'):
             continue
@@ -145,7 +167,7 @@ def cli_results(results, scanned):
     return {path: best[path][1] if path in best else [{'id': 'none'}] for path in scanned}
 
 
-def wfp_paths(wfp):
+def wfp_paths(wfp: str) -> list[str]:
     """The paths of the files a WFP file fingerprints ('file=<md5>,<size>,<path>' lines)."""
     try:
         with open(wfp, encoding='utf-8', errors='replace') as f:
@@ -154,11 +176,11 @@ def wfp_paths(wfp):
         return []
 
 
-def scan_recipe(command, source, scan_dir, name, version='', identify_purl=None, tag='', tmp_dir=None,
-                scanner='scanoss-py'):  # fmt: skip
-    """Scan one recipe's sources (a directory or a Yocto archive) with the scanner (`command`:
-    scanoss-py, or scanoss-cli with scanner='scanoss-cli'), telling it the identified component when
-    there is one. Returns (results path or None if the scan failed, reused).
+def scan_recipe(
+    scanner: Scanner, source: str, name: str, version: str = '', identify_purl: str | None = None, tag: str = ''
+) -> tuple[str | None, bool]:
+    """Scan one recipe's sources (a directory or a Yocto archive), telling the scanner the identified
+    component when there is one. Returns (results path or None if the scan failed, reused).
 
     Results are kept in scan_dir at two levels:
     - per recipe: reused without even extracting the sources while they, the recipe version and
@@ -169,72 +191,79 @@ def scan_recipe(command, source, scan_dir, name, version='', identify_purl=None,
       scan of every file would. Files scanoss-py skips are recorded too, so they are not sent again.
     The results file has scanoss-py's shape whichever scanner ran (see cli_results).
     The API key reaches the scanner through the environment, never the command line."""
-    base = os.path.join(scan_dir, re.sub(r'[^A-Za-z0-9.+-]', '_', f'{name}_{version}' if version else name) + tag)
+    base = os.path.join(scanner.scan_dir, re.sub(r'[^A-Za-z0-9.+-]', '_', f'{name}_{version}' if version else name) + tag)
     result, key_file = base + '.json', base + '.key.json'
     key = {'identify': identify_purl, 'sources': sources_digest(source)}
-    if scanner != 'scanoss-py':
-        key['scanner'] = scanner
+    if scanner.name != 'scanoss-py':
+        key['scanner'] = scanner.name
     if os.path.isfile(result) and read_json(key_file) == key:
         return result, True
-    os.makedirs(scan_dir, exist_ok=True)
-    cache_path = file_cache_path(scan_dir, identify_purl, scanner)
+    os.makedirs(scanner.scan_dir, exist_ok=True)
+    cache_path = file_cache_path(scanner.scan_dir, identify_purl, scanner.name)
     cache = read_file_cache(cache_path)
     try:
-        with unpacked(source, tmp_dir) as src_dir:
+        with unpacked(source, scanner.tmp_dir) as src_dir:
             files = hash_files(src_dir)
-            known = {rel for rel, md5 in files.items() if md5 in cache['scanned'] or f'{md5} {rel}' in cache['skipped']}
+            known = {rel for rel, md5 in files.items() if md5 in cache.scanned or f'{md5} {rel}' in cache.skipped}
             todo = sorted(set(files) - known)
             if todo:
-                found = scan_files(command, src_dir, todo, identify_purl, tmp_dir, all_files=not known, scanner=scanner)
+                found = scan_files(scanner, src_dir, todo, identify_purl, all_files=not known)
                 for rel in todo:  # the cache changes only once the scan has succeeded
                     if rel in found:
-                        cache['scanned'][files[rel]] = found[rel]
+                        cache.scanned[files[rel]] = found[rel]
                     else:
-                        cache['skipped'].add(f'{files[rel]} {rel}')
+                        cache.skipped.add(f'{files[rel]} {rel}')
     except FileNotFoundError as e:
-        sys.exit(f'{e.filename} is not installed or not in PATH' + (f' (see --{scanner})' if e.filename != 'zstd' else ''))
+        option = f' (see --{scanner.name})' if e.filename != 'zstd' else ''
+        raise ScanossYoctoError(f'{e.filename} is not installed or not in PATH{option}') from e
     except subprocess.CalledProcessError as e:
-        warn(f'{name}: {scanner} exited with code {e.returncode}')
+        warn(f'{name}: {scanner.name} exited with code {e.returncode}')
         return None, False
     except (tarfile.TarError, OSError, ValueError) as e:
         warn(f'{name}: {e}')
         return None, False
     if todo:
         write_file_cache(cache_path, cache)
-    merged = {rel: cache['scanned'][md5] for rel, md5 in sorted(files.items())
-              if f'{md5} {rel}' not in cache['skipped'] and md5 in cache['scanned']}  # fmt: skip
+    merged = {rel: cache.scanned[md5] for rel, md5 in sorted(files.items())
+              if f'{md5} {rel}' not in cache.skipped and md5 in cache.scanned}  # fmt: skip
     write_json(result + '.part', merged)
     os.replace(result + '.part', result)
     write_json(key_file, key)
     return result, False
 
 
-def scan_recipes(recipes, idents, sources_dir, scan_dir, command, tmp_dir=None, scanner='scanoss-py'):
+def scan_recipes(
+    scanner: Scanner, recipes: Mapping[str, YoctoPackage], idents: Mapping[str, Identification], sources_dir: str
+) -> tuple[dict[str, Scan], list[str], list[str]]:
     """Scan every recipe that has sources under sources_dir, one at a time, showing progress.
-    Returns ({recipe SPDXID: read_scan summary}, names whose scan failed, names with no sources there)."""
-    os.makedirs(scan_dir, exist_ok=True)
-    todo, no_dir = [], []
-    for sid in sorted(recipes, key=lambda s: recipes[s]['spdx']['name']):
-        spdx = recipes[sid]['spdx']
+    Returns ({recipe SPDXID: its scan}, names whose scan failed, names with no sources there)."""
+    os.makedirs(scanner.scan_dir, exist_ok=True)
+    todo: list[tuple[str, str]] = []
+    no_dir: list[str] = []
+    for sid in sorted(recipes, key=lambda s: recipes[s].spdx['name']):
+        spdx = recipes[sid].spdx
         d = recipe_sources(sources_dir, spdx['name'], spdx.get('versionInfo', ''))
-        todo.append((sid, d)) if d else no_dir.append(spdx['name'])
-    say(f'Scanning the sources of {len(todo)} recipes (results kept in {scan_dir}/) ...')
-    scans, failed, reused, started = {}, [], 0, time.monotonic()
+        if d:
+            todo.append((sid, d))
+        else:
+            no_dir.append(spdx['name'])
+    say(f'Scanning the sources of {len(todo)} recipes (results kept in {scanner.scan_dir}/) ...')
+    scans: dict[str, Scan] = {}
+    failed: list[str] = []
+    reused, started = 0, time.monotonic()
     for n, (sid, d) in enumerate(todo, 1):
-        spdx = recipes[sid]['spdx']
-        identity = (idents.get(sid) or {}).get('identity')
+        spdx = recipes[sid].spdx
+        info = idents.get(sid)
+        purl = info.identity['purl'] if info and info.identity else None
         label = f'  [{n:>{len(str(len(todo)))}}/{len(todo)}] {spdx["name"]} {spdx.get("versionInfo", "")}'.rstrip()
         t = time.monotonic()
-        path, was_reused = scan_recipe(
-            command, d, scan_dir, spdx['name'], spdx.get('versionInfo', ''), identity and identity['purl'],
-            tmp_dir=tmp_dir, scanner=scanner,
-        )
+        path, was_reused = scan_recipe(scanner, d, spdx['name'], spdx.get('versionInfo', ''), purl)
         if not path:
             failed.append(spdx['name'])
             say(f'{label:<44} scan failed, skipped')
             continue
         scans[sid] = read_scan(path)
         reused += was_reused
-        say(f'{label:<44} {scans[sid]["files"]:>6} files  ' + ('reused' if was_reused else f'scanned in {elapsed(t)}'))
+        say(f'{label:<44} {scans[sid].files:>6} files  ' + ('reused' if was_reused else f'scanned in {elapsed(t)}'))
     say(f'  done in {elapsed(started)} ({len(scans) - reused} scanned, {reused} reused, {len(failed)} failed)')
     return scans, failed, no_dir
