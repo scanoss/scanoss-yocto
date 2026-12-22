@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import tarfile
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from .api import Api, resolve_sources
+from .errors import ScanossYoctoError
 from .evidence import apply_evidence
 from .identify import apply_identity, check_identity_scan, confirm_by_scan, identify
+from .kernel_patches import collect_changes, note_kernel_patches, original_sources, read_matches
 from .licenses import apply_licenses, apply_scan, note_other_components
 from .model import (
     Candidate,
@@ -16,6 +20,7 @@ from .model import (
     Identification,
     Image,
     Json,
+    KernelPatches,
     Relationship,
     SbomPackages,
     Scan,
@@ -28,7 +33,7 @@ from .scan_results import read_scan
 from .scanner import Scanner, recipe_sources, scan_recipe, scan_recipes
 from .sources import resolve_requests
 from .summary import print_summary
-from .util import elapsed, say, warn
+from .util import elapsed, read_json, say, warn
 from .yocto import classify_recipes, kernel_recipes, load_documents, read_yocto
 
 
@@ -69,6 +74,8 @@ class Run:
     failed: list[str] = field(default_factory=list)  # names of the recipes whose scan failed
     no_sources: list[str] = field(default_factory=list)  # names of those with nothing under --sources
     kernels: list[str] = field(default_factory=list)  # names of those skipped because they build the kernel
+    kernel_patches: dict[str, KernelPatches] = field(default_factory=dict)  # what patches add to the kernel
+    kernel_unchecked: list[str] = field(default_factory=list)  # 'name: why its patches could not be checked'
     flagged: list[str] = field(default_factory=list)  # recipes whose identification the scan does not support
 
     # Step 5: licenses
@@ -88,6 +95,7 @@ def run_all(options: Options, api: Api) -> None:
     read_image(run)
     identify_recipes(run)
     scan_sources(run)
+    check_kernel_patches(run)
     check_identifications(run)
     for sid, entry in run.recipes.items():
         apply_identity(entry, run.out[sid], run.idents.get(sid), run.now)
@@ -134,6 +142,38 @@ def scan_sources(run: Run) -> None:
         run.kernels.append(run.recipes[sid].spdx['name'])
     to_scan = {sid: run.recipes[sid] for sid in run.shipped - skipped if sid in run.recipes}
     run.scans, run.failed, run.no_sources = scan_recipes(options.scanner, to_scan, run.idents, options.sources)
+
+
+def check_kernel_patches(run: Run) -> None:
+    """The kernel is identified by repository and commit; what the build's patches add to that commit is scanned."""
+    options = run.options
+    if not options.sources:
+        return
+    for sid in sorted(kernel_recipes(run.image) & run.shipped & run.recipes.keys()):
+        spdx = run.recipes[sid].spdx
+        name, version = spdx['name'], spdx.get('versionInfo', '')
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix='scanoss-yocto-kernel-', dir=options.scanner.tmp_dir) as parts_dir:
+            try:
+                source = recipe_sources(options.sources, name, version)
+                if not source:
+                    raise ScanossYoctoError('its sources are not under --sources')
+                git_dir, commit = original_sources(run.recipes[sid], options.downloads)
+                say(f'Comparing {name} with its original commit ...')
+                changes = collect_changes(spdx, source, git_dir, commit, parts_dir, options.scanner.tmp_dir)
+            except (ScanossYoctoError, OSError, tarfile.TarError) as e:
+                run.kernel_unchecked.append(f'{name}: {e}')
+                annotate(run.out[sid], f'Kernel patches not checked: {e}', run.now)
+                continue
+            if changes.new or changes.blocks:
+                path, _ = scan_recipe(options.scanner, parts_dir, name, version, tag='.patches')
+                if not path:
+                    run.failed.append(f'{name} (patches)')
+                    continue
+                read_matches(changes, read_json(path))
+        say(f'  {len(changes.new)} new files, {len(changes.modified)} modified, done in {elapsed(started)}')
+        run.kernel_patches[sid] = changes
+        note_kernel_patches(run.out[sid], changes, run.now)
 
 
 def check_identifications(run: Run) -> None:

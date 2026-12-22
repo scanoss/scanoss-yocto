@@ -27,7 +27,7 @@ scanoss-yocto/scanoss-yocto.py tmp/deploy/images/<machine>/<image>-<machine>.roo
 - `--downloads`: the build's `DL_DIR`. Its files are hashed to identify more recipes.
 - `--sources`: the source archives of the recipes, to scan them. The build must set `SPDX_INCLUDE_SOURCES = "1"` and `SPDX_ARCHIVE_SOURCES = "1"`. Without this option the run takes seconds. The first scan is slow; later runs reuse its results.
 
-The Linux kernel is not scanned unless you add `--scan-kernel`.
+The Linux kernel is not scanned unless you add `--scan-kernel`, but with both options above the code your patches add to it is.
 
 ## How it works
 

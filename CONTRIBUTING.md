@@ -27,6 +27,7 @@ The code uses only the Python standard library (3.9 or later). Please keep it th
 | `sources.py`, `api.py` | what is asked to SCANOSS, and how |
 | `identify.py` | which component each recipe is |
 | `scanner.py`, `scan_cache.py`, `scan_results.py` | scans the sources, keeps and reads the results |
+| `kernel_patches.py` | finds and scans what patches add to the kernel |
 | `licenses.py`, `evidence.py`, `copyleft.py` | `licenseConcluded`, license files, what to review |
 | `sbom.py` | the packages, annotations and the output file |
 | `expressions.py`, `purl.py`, `locations.py`, `util.py` | SPDX licenses, PURLs, download URLs, small helpers |
@@ -36,7 +37,7 @@ python3 tests/test_scanoss_yocto.py
 pip install mypy==1.20.0 && mypy    # types, strict
 ```
 
-The tests need `zstd`. They use no API key and no network: a mock server on 127.0.0.1 and a fake scanner answer. CI runs both on every pull request.
+The tests need `zstd` and `git`. They use no API key and no network: a mock server on 127.0.0.1 and a fake scanner answer. CI runs both on every pull request.
 
 - Every function has type hints. A failure the user must know about raises `ScanossYoctoError` with a clear message; only `cli.py` ends the program.
 - One logical change per pull request, with a test that fails without it.

@@ -41,6 +41,8 @@ def print_summary(run: Run) -> None:
 
     print_names('Scan failed, run again to retry', run.failed)
     print_names('Kernel not scanned; --scan-kernel scans it', run.kernels)
+    print_lines('What the patches add to the kernel (details in its annotations)', [patched_kernel(run, sid) for sid in run.kernel_patches])
+    print_lines('Kernel patches not checked', run.kernel_unchecked)
     print_lines('Check these identifications (the scan does not support them)', [doubt(run, sid) for sid in run.flagged])
     print_license_differences(run, shipped)
     print_unconfirmed(run, unconfirmed)
@@ -110,6 +112,13 @@ def doubt(run: Run, sid: str) -> str:
     others = [(c, k) for c, k in top(counted, None) if c != purl]
     line = f'{name_of(run, sid)}: identified as {purl} ({n} of {m} files)'
     return line + (f'; the scan points to {others[0][0]} ({others[0][1]} files)' if others else '')
+
+
+def patched_kernel(run: Run, sid: str) -> str:
+    changes = run.kernel_patches[sid]
+    line = f'{name_of(run, sid)}: {len(changes.new)} new files, {len(changes.modified)} modified'
+    known = ', '.join(f'{component} ({len(parts)})' for component, parts in list(changes.found.items())[:5])
+    return line + (f'; code from {known}' if known else '')
 
 
 def print_license_differences(run: Run, shipped: list[str]) -> None:
