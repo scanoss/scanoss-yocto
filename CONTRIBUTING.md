@@ -17,7 +17,18 @@ Please tell us the Yocto release, the Python version, the scanner and its versio
 
 ## Development
 
-The script is one file and uses only the Python standard library (3.9 or later). Please keep it that way: it must run in a CI job with nothing to install but `zstd` and the scanner.
+The code uses only the Python standard library (3.9 or later). Please keep it that way: it must run in a CI job with nothing to install but `zstd` and the scanner. `scanoss-yocto.py` only starts the `scanoss_yocto` package next to it. Start reading at `run.py`, which has the steps in order:
+
+| Module | What it does |
+|---|---|
+| `cli.py`, `run.py`, `summary.py` | the options, the steps of a run, what is printed at the end |
+| `yocto.py` | reads the build's SPDX archive |
+| `sources.py`, `api.py` | what is asked to SCANOSS, and how |
+| `identify.py` | which component each recipe is |
+| `scanner.py`, `scan_cache.py`, `scan_results.py` | scans the sources, keeps and reads the results |
+| `licenses.py`, `evidence.py`, `copyleft.py` | `licenseConcluded`, license files, what to review |
+| `sbom.py` | the packages, annotations and the output file |
+| `expressions.py`, `purl.py`, `locations.py`, `util.py` | SPDX licenses, PURLs, download URLs, small helpers |
 
 ```bash
 python3 tests/test_scanoss_yocto.py
